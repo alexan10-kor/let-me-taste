@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Bash",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/tools_first.py"}]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Edit|Write",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/decision_notice.py"}]
+      }
+    ]
+  }
+}

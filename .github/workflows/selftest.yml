@@ -1,0 +1,23 @@
+name: selftest
+on: [push, pull_request]
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      # setup-python no longer ships 3.9 for current Ubuntu runners; uv installs any CPython build
+      - uses: astral-sh/setup-uv@v6
+      - name: python ${{ matrix.python }} first on PATH
+        run: |
+          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/py"
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: every tool's selftest
+        run: python3 --version && python3 tools/selftest_all.py tools hooks --strict
+      - name: every tool declares its output
+        run: python3 tools/tool_registry.py tools hooks skills --out "$RUNNER_TEMP/TOOLS.md" --strict
+      - name: example decisions are consistent
+        run: DECISIONS_DIR=examples/decisions python3 hooks/decision_notice.py --check
