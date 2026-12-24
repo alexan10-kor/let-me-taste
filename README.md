@@ -34,8 +34,11 @@ python3 tools/collab_metrics.py ~/.claude/projects/<project> --days 14 --example
 | `skills/tool-composition` | skill | find tools by output in `TOOLS.md`, chain backwards to what is available, fill gaps with a new tool first |
 | `skills/decision-request` | skill | when to ask instead of assume; split what has to be decided; labelled options with real before/after examples |
 | `skills/task-retro` | skill | at the end of a task: count corrections, classify the failure, at most three rule fixes that do not grow the rules |
-| `hooks/tools_first.py` | PreToolUse hook | refuses a new script before the tool registry was opened, or one without `input:` / `output:` |
+| `hooks/planning_gate.py` | UserPromptSubmit and PreToolUse hook | reminds to scope a new problem first; refuses product edits without a plan, commits without the check you name, paid commands nobody approved, and hand-drawn diagrams. Each rule is off until it is set in `workflow.json` |
+| `hooks/tools_first.py` | PreToolUse hook | refuses a new script or more than 10 screen steps by hand before the tool registry was opened, and a script without `input:` / `output:` |
 | `hooks/decision_notice.py` | PostToolUse hook | shows the active decisions for the file being read or edited; `--check` finds broken decision links |
+| `tools/direction_compare.py` | script | puts candidate directions side by side; refuses the table while a direction has no goal, evidence kind, cost or earlier decision |
+| `tools/build_plan.py` | script | lists every screen, stored field and threshold with the person's decision behind it, and marks the ones the assistant chose itself |
 | `tools/tool_registry.py` | script | builds `TOOLS.md`, tools grouped by output kind |
 | `tools/collab_metrics.py` | script | acceptance, additions, off-list answers, re-ask and rework rates |
 | `tools/selftest_all.py` | script | runs every tool's `--selftest` |
@@ -48,8 +51,12 @@ How a task runs:
 ```
 problem-scoping ──► tool-composition ──► work ──► selftest_all ──► task-retro
  agree on scope      find tools by          │       checks pass      ≤3 rule fixes,
- (rework metric)     output; write a        │                        person approves
-                     missing tool first     │
+ direction_compare   output; write a        │                        person approves
+ (rework metric)     missing tool first;    │
+                     build_plan             │
+      ▲                    ▲                │
+      └── planning_gate ───┴── refuses product edits, commits and paid runs that skipped a step
+                                            │
                                             ▼
                         decision-request (labelled options → acceptance metric)
                         decision_notice  (active decisions for the file in hand)
@@ -65,7 +72,7 @@ cp -r ~/.claude/assistant-workflow/skills/* ~/.claude/skills/
 cp ~/.claude/assistant-workflow/CLAUDE.template.md ./CLAUDE.md    # then edit
 ```
 
-Merge the hooks from [`settings.example.json`](settings.example.json) into `.claude/settings.json`. Keep decisions in `decisions/` at your project root (`DECISIONS_DIR` changes it).
+Merge the hooks from [`settings.example.json`](settings.example.json) into `.claude/settings.json`, and copy [`workflow.example.json`](workflow.example.json) to `workflow.json` at your project root, keeping only the settings you have a file or a command for. Keep decisions in `decisions/` at your project root (`DECISIONS_DIR` changes it).
 
 ```bash
 python3 ~/.claude/assistant-workflow/tools/selftest_all.py ~/.claude/assistant-workflow/tools ~/.claude/assistant-workflow/hooks
@@ -76,6 +83,8 @@ python3 ~/.claude/assistant-workflow/tools/selftest_all.py ~/.claude/assistant-w
 - A tool outputs one kind of thing on its own and declares `input:` / `output:` in its header, so the next task finds it by output instead of writing it again.
 - Look up the registry before writing a script. Doing the same thing by hand twice means it is time for a tool.
 - Every tool carries a `--selftest` on synthetic input.
+- What the person decided and what the assistant decided are never mixed: a stored field, a threshold or a screen without a decision behind it is labelled `assistant:` in the plan and in the report.
+- A rule an assistant keeps forgetting becomes a gate, not a longer rule.
 - A replaced decision is never shown as a rule; the active one names what it replaced.
 - Retro fixes may not grow the rule files: a new sentence replaces an old one.
 - Every rule names where it came from: the person's words, or `assistant judgment`. An assistant's inference cited to an unrelated quote is the failure this catches; later sessions would follow it as if the person had asked for it.

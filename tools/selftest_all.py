@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 
-EXT = {".py": [sys.executable], ".sh": ["sh"]}
+EXT = {".py": [sys.executable], ".sh": ["sh"], ".js": ["node"], ".mjs": ["node"]}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 SELF = os.path.abspath(__file__)
 

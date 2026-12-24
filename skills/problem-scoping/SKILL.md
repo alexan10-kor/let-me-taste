@@ -20,9 +20,9 @@ Narrow what the task has to solve before solving it, so there is less to do and 
 1. **Ask.** Write 2–4 questions whose answers change what will be done. Drop any question whose answer would not change the work. Ask fewer when the previous turn did not move the scope.
 2. **Search.** Answer each question from what is already recorded before asking the person: decisions (`decisions/`, or `decision_notice.py --path <file>`), the tool registry (`TOOLS.md`), the repository, earlier sessions, then the web. Before proposing a new folder, table, screen or tool, read the existing ones and name what you read. Ask the person only what the record cannot answer.
 3. **Synthesize.** One line per question: the answer and where it came from. Mark answers you could not confirm at a source as **unconfirmed**.
-4. **Narrow and structure.** State what remains in scope and the structure that fits the problem (cause and effect, sequence, inclusion, contrast). List what was left out and why, including the assumption about how the output will be used that the exclusion depends on. Rework usually comes from a wrong exclusion or an unchecked premise, so do not shorten these two.
+4. **Narrow and structure.** State what remains in scope and the structure that fits the problem (cause and effect, sequence, inclusion, contrast). List what was left out and why, including the assumption about how the output will be used that the exclusion depends on, and put every other screen or document the same decision touches on one side or the other. Rework usually comes from a wrong exclusion or an unchecked premise, so do not shorten these two.
    - If the frame you searched with (decision fields, the tool registry) cannot answer the question, put the frame itself in scope. Do not invent entities or relations that do not exist in reality.
-5. **Show.** Questions, answers, narrowed scope, exclusions, unconfirmed premises. End with one question: go deeper inside this scope, or wrap up here.
+5. **Show.** Questions, answers, narrowed scope, exclusions, unconfirmed premises. Directions for solving it are shown only as the table that `direction_compare.py comparison.json` passes, never one at a time. End with one question: go deeper inside this scope, or wrap up here.
 
 ## Next turn
 

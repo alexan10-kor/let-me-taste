@@ -22,11 +22,11 @@ Do not fill these with an assumption:
 | The request conflicts with an earlier decision | quote the decision and ask whether the new request replaces it |
 | You want to narrow the work to save effort | "only change the text instead of redoing the layout" is the person's call |
 
-Anything else (running checks, editing files, recording) goes ahead without asking.
+Anything else (running checks, reading, comparing, editing files, recording) goes ahead without asking.
 
 ## 2. Shape of one request
 
-1. **Context first.** One to three plain sentences: what is going on and why it has to be decided now.
+1. **Context first.** One to three plain sentences on a line that starts with `Situation:` — who is affected, on which screen or in which file, doing what, how it works today, and why it has to be decided now. Assume the person does not remember the last exchange.
 2. **Split what has to be decided.** A request that bundles several choices gets an answer to one of them plus conditions. Separate the parts — *what* (target), *how* (method), *where and in what form*, *before and after what* — and ask about the one that is open.
 3. **Labelled options with real examples.** `A.` `B.` `C.` Each option says where the real artefact (page, screen, file) changes and how, with actual text or values. An option that changes several places gets at least three before/after examples. Never ask on the name of a principle alone.
 4. **One recommendation and a default.** Say which option you recommend and why, and what you will do if there is no answer. If only one option is sensible, do not invent others; say what you will do.

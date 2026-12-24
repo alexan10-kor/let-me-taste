@@ -1,8 +1,17 @@
 {
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+      }
+    ],
     "PreToolUse": [
       {
-        "matcher": "Write|Bash",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|.*show_widget",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+      },
+      {
+        "matcher": "Write|Bash|mcp__.*(computer|browser_batch|control)",
         "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/tools_first.py"}]
       }
     ],

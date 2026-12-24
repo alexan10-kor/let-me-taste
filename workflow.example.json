@@ -1,0 +1,12 @@
+{
+  "goals": {"path": "goals.json", "name_field": "name"},
+  "record_search": ["python3", "tools/search.py"],
+  "planning_gate": {
+    "new_problem": "\\b(problem|direction|redesign|strategy|bottleneck|what should|how should|why do (we|people))\\b",
+    "product_files": "\\.(swift|kt|tsx?|vue)$",
+    "file_limit": 2,
+    "before_commit": [],
+    "paid_commands": ["claude -p"],
+    "diagram": {"marker": "", "how": ""}
+  }
+}

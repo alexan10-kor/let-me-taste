@@ -21,7 +21,7 @@ At the end of a task, find what went wrong in this session, trace each item to a
    If agreed scope was reversed, record the reversal (date, what, why). Items caused by the person's own action, or wrongly caught by a pattern, are marked "not applicable".
 3. **Propose fixes.** At most three. Each fix is one line: target file, the sentence that changes, the evidence row. Prefer a rule that serves the same purpose in many situations over one that fits only this session; rules fitted to one case make the rule set larger and worse.
 4. **Do not grow the rules.** A fix that adds a sentence names a sentence in the same file to delete or merge. A fix that adds a hook or a script deletes the rule sentence the mechanism now enforces.
-5. **Ask.** Put the evidence table and the fixes in the report and ask about each fix with the `decision-request` format.
+5. **Ask.** Put the evidence table, the fixes and every choice `build_plan.py` listed as the assistant's own in the report and ask about each fix with the `decision-request` format.
 6. **Apply only what was approved.** Nothing in a rule file changes before approval.
 7. **Record.** For each applied fix, write where it changed, the condition it applies to, and the approval. Add the person's approving words to `sources.md` and cite that id as the rule's source. Record rejected fixes in one line too, so the same proposal is not made again.
 
