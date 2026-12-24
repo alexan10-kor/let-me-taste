@@ -22,7 +22,7 @@ The cost to avoid most is **rework**, not the number of questions. Measure the t
 ## Tasks
 
 1. One task, one session. If a different problem comes up, note it and start another session.
-2. Start: run `problem-scoping` until the person agrees on scope and the tools can be named; then `tool-composition` announces the chain. Offer directions with `direction_compare.py`; start a build with `build_plan.py`.
+2. Start: run `problem-scoping` until the person agrees on scope and the tools can be named; then `tool-composition` announces the chain. Offer directions with `direction_compare.py`; start a build with `build_plan.py` and end it with `build_plan.py --verify`.
 3. Decisions the person makes go into `decisions/` (one file each, see `examples/decisions/` in this kit). A decision that replaces another says so in both files.
 4. End: run the checks (`tools/selftest_all.py` for scripts, plus your project's tests) and report done only when they pass, pasting the result table. Then run `task-retro`.
 5. Facts the repository can answer are not questions for the person.

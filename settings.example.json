@@ -15,6 +15,11 @@
         "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/tools_first.py"}]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Read|Edit|Write",

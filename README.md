@@ -34,11 +34,11 @@ python3 tools/collab_metrics.py ~/.claude/projects/<project> --days 14 --example
 | `skills/tool-composition` | skill | find tools by output in `TOOLS.md`, chain backwards to what is available, fill gaps with a new tool first |
 | `skills/decision-request` | skill | when to ask instead of assume; split what has to be decided; labelled options with real before/after examples |
 | `skills/task-retro` | skill | at the end of a task: count corrections, classify the failure, at most three rule fixes that do not grow the rules |
-| `hooks/planning_gate.py` | UserPromptSubmit and PreToolUse hook | reminds to scope a new problem first; refuses product edits without a plan, commits without the check you name, paid commands nobody approved, and hand-drawn diagrams. Each rule is off until it is set in `workflow.json` |
+| `hooks/planning_gate.py` | UserPromptSubmit, PreToolUse and Stop hook | reminds to scope a new problem first; refuses product edits without a plan that passed, a finished turn whose result was not compared with what was agreed, commits without the check you name, paid commands nobody approved, and hand-drawn diagrams. Each rule is off until it is set in `workflow.json` |
 | `hooks/tools_first.py` | PreToolUse hook | refuses a new script or more than 10 screen steps by hand before the tool registry was opened, and a script without `input:` / `output:` |
 | `hooks/decision_notice.py` | PostToolUse hook | shows the active decisions for the file being read or edited; `--check` finds broken decision links |
 | `tools/direction_compare.py` | script | puts candidate directions side by side; refuses the table while a direction has no goal, evidence kind, cost or earlier decision |
-| `tools/build_plan.py` | script | lists every screen, stored field and threshold with the person's decision behind it, and marks the ones the assistant chose itself |
+| `tools/build_plan.py` | script | lists every screen, stored field and threshold with the person's decision behind it, marks the ones the assistant chose itself, and refuses to drop or change an agreed step without the person's approval |
 | `tools/tool_registry.py` | script | builds `TOOLS.md`, tools grouped by output kind |
 | `tools/collab_metrics.py` | script | acceptance, additions, off-list answers, re-ask and rework rates |
 | `tools/selftest_all.py` | script | runs every tool's `--selftest` |

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-# input: Claude Code UserPromptSubmit or PreToolUse hook JSON on stdin, the session transcript, workflow.json
-# output: planning gate decision; a reminder to scope a new problem, or a refusal of unplanned edits, unchecked commits, unapproved paid runs and hand-drawn diagrams
-"""Hook: scope first, plan before building, check before committing, ask before spending.
+# input: Claude Code UserPromptSubmit, PreToolUse or Stop hook JSON on stdin, the session transcript, workflow.json
+# output: planning gate decision; a reminder to scope a new problem, or a refusal of unplanned edits, unchecked commits, unapproved paid runs, hand-drawn diagrams and unverified builds
+"""Hook: scope first, plan before building, verify against what was agreed, check before committing, ask before spending.
 
 Telling an assistant to use its tools is not enough; in long sessions it goes back to doing things by hand. Each rule
 below is off until its setting exists in workflow.json at the project root, under "planning_gate":
 
   "new_problem"     regex. A long message that matches and was not preceded by problem-scoping gets a reminder (nothing is blocked).
   "product_files"   regex for files the customer ends up using, e.g. "\\\\.(swift|tsx?)$". With it:
-                      editing more than "file_limit" (default 2) of them for one request needs a build_plan.py run first;
+                      editing more than "file_limit" (default 2) of them for one request needs a plan that build_plan.py passed
+                      ("0 problems" in its output; a run that lists problems does not count);
                       committing after such edits needs every script in "before_commit" to have run since the last edit.
+  "verify_on_stop"  true: a turn that edited more than "file_limit" product files does not end until "build_plan.py plan.json --verify"
+                    has run after the last edit. The same stop is never refused twice.
   "paid_commands"   list of command fragments that cost money. They run only with APPROVED_BY="<the person's words in this
                     session>" or APPROVED_BY="skill:<a skill invoked in this session>" in front.
   "diagram"         {"marker": "<text only your diagram generator writes>", "how": "<command to use instead>"}. An SVG passed to
@@ -17,7 +20,7 @@ below is off until its setting exists in workflow.json at the project root, unde
 
 The gate never blocks on its own failure: an unreadable transcript or an error lets the call through.
 
-Settings (.claude/settings.json): UserPromptSubmit without a matcher, PreToolUse with "Edit|Write|MultiEdit|NotebookEdit|Bash|.*show_widget".
+Settings (.claude/settings.json): UserPromptSubmit and Stop without a matcher, PreToolUse with "Edit|Write|MultiEdit|NotebookEdit|Bash|.*show_widget".
 
     python3 planning_gate.py --selftest
 """
@@ -28,6 +31,8 @@ import sys
 import tempfile
 
 LONG_MESSAGE = 80      # shorter messages are answers or small requests, not new problems
+FILE_LIMIT = 2         # product files one request may touch without a plan
+PLAN_PASSED = re.compile(r"\b0 problems")
 RECENT_MESSAGES = 2    # a plan shown before "go ahead" still counts
 TAIL_BYTES = 48 * 1024 * 1024
 NOT_PERSON = ("This session is being continued", "Stop hook feedback", "[Request interrupted", "<task-notification", "Caveat:")
@@ -68,7 +73,7 @@ def person_text(row):
 
 
 def events(transcript):
-    """("said", text) and ("tool", name, input) in order, read from the end of the transcript."""
+    """("said", text), ("tool", name, input, id) and ("result", id, text) in order, read from the end of the transcript."""
     out, seen = [], set()
     with open(transcript, "rb") as f:
         f.seek(0, os.SEEK_END)
@@ -90,7 +95,14 @@ def events(transcript):
         elif row.get("type") == "assistant" and not row.get("isSidechain"):
             for b in (row.get("message") or {}).get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
-                    out.append(("tool", b.get("name", ""), b.get("input") or {}))
+                    out.append(("tool", b.get("name", ""), b.get("input") or {}, b.get("id")))
+        elif row.get("type") == "user" and not row.get("isSidechain"):
+            content = (row.get("message") or {}).get("content")
+            for b in content if isinstance(content, list) else []:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    c = b.get("content")
+                    text = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+                    out.append(("result", b.get("tool_use_id"), text))
     return out
 
 
@@ -112,6 +124,24 @@ def since(log, messages):
 def ran(log, script):
     call = re.compile(r"python3?\s[^\n;|&]*" + re.escape(script) + r"(?![^\n;|&]*--selftest)")
     return any(e[0] == "tool" and e[1] == "Bash" and call.search(str(e[2].get("command", ""))) for e in log)
+
+
+def passed(log, script, mark):
+    """Did a run of `script` print `mark`?"""
+    ids = {e[3] for e in log if ran([e], script)}
+    return any(e[0] == "result" and e[1] in ids and mark.search(e[2]) for e in log)
+
+
+def unverified(log, conf):
+    """Number of product files edited for this request, if over the limit and build_plan.py --verify has not run since the last edit."""
+    now = since(log, 1)
+    edits = [(i, product_files(e[1], e[2], conf["product_files"])) for i, e in enumerate(now) if e[0] == "tool"]
+    edits = [(i, files) for i, files in edits if files]
+    count = len(set().union(*(files for _, files in edits)))
+    if count <= conf.get("file_limit", FILE_LIMIT):
+        return 0
+    after = [str(e[2].get("command", "")) for e in now[edits[-1][0]:] if e[0] == "tool" and e[1] == "Bash"]
+    return 0 if any("build_plan.py" in c and "--verify" in c for c in after) else count
 
 
 def skills_used(log):
@@ -166,9 +196,9 @@ def refusal(name, data, log, conf):
     for e in since(log, 1):
         if e[0] == "tool":
             edited |= product_files(e[1], e[2], pattern)
-    if len(edited) > conf.get("file_limit", 2) and not ran(since(log, RECENT_MESSAGES), "build_plan.py"):
-        return (f"This is product file number {len(edited)} for one request and there is no plan. Write the plan JSON (requests, stored data, thresholds and screens, each "
-                "with the person's decision or 'assistant: <reason>') and pass build_plan.py first.")
+    if len(edited) > conf.get("file_limit", FILE_LIMIT) and not passed(since(log, RECENT_MESSAGES), "build_plan.py", PLAN_PASSED):
+        return (f"This is product file number {len(edited)} for one request and no plan has passed. Write the plan JSON (requests, stored data, thresholds and screens, each "
+                "with the person's decision or 'assistant: <reason>', and a verdict for every agreed step) and run build_plan.py until it prints '0 problems'.")
     return None
 
 
@@ -180,13 +210,19 @@ def decide(event, conf):
         text = person_text({"type": "user", "message": {"content": event.get("prompt", "")}})
         note = reminder(text, events(event["transcript_path"]) + [("said", text)], conf)
         return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": note}} if note else None
+    if kind == "Stop":
+        if event.get("stop_hook_active") or not conf.get("verify_on_stop") or not conf.get("product_files"):
+            return None
+        count = unverified(events(event["transcript_path"]), conf)
+        return {"decision": "block", "reason": f"{count} product files were edited and not compared with what was agreed. Run build_plan.py <plan.json> --verify, then report "
+                "how many agreed steps are built as agreed and which are not checked."} if count else None
     name = event.get("tool_name", "")
     why = refusal(name, event.get("tool_input") or {}, [] if name.endswith("show_widget") else events(event["transcript_path"]), conf)
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}} if why else None
 
 
 def selftest():
-    conf = {"new_problem": r"problem|direction", "product_files": r"\.swift$", "before_commit": ["decision_check.py"], "paid_commands": ["reader.py", "claude -p"],
+    conf = {"new_problem": r"problem|direction", "product_files": r"\.swift$", "before_commit": ["decision_check.py"], "verify_on_stop": True, "paid_commands": ["reader.py", "claude -p"],
             "diagram": {"marker": "data-generator", "how": "diagram.py"}}
 
     def said(text):
@@ -198,7 +234,12 @@ def selftest():
     def sh(command):
         return used("Bash", command=command)
     a, b, third = used("Edit", file_path="/app/A.swift"), used("Edit", file_path="/app/B.swift"), {"file_path": "/app/C.swift"}
-    plan, long = sh("python3 tools/build_plan.py plan.json"), "The direction is unclear to me. " * 4
+    long, verify = "The direction is unclear to me. " * 4, sh("python3 tools/build_plan.py plan.json --verify")
+
+    def plan(result="3 choices; 0 problems"):
+        call = sh("python3 tools/build_plan.py plan.json")
+        call["message"]["content"][0]["id"] = "t1"
+        return call, {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": result}]}]}}
     with tempfile.TemporaryDirectory() as d:
         def run(rows, **event):
             path = os.path.join(d, "t.jsonl")
@@ -212,12 +253,21 @@ def selftest():
         def prompt(text, *rows):
             return run(rows, hook_event_name="UserPromptSubmit", prompt=text)
 
+        def stop(*rows, **event):
+            return run(rows, hook_event_name="Stop", **event)
+
         def bash(command, *rows):
             return tool("Bash", {"command": command}, *rows)
         cases = [
             ("third product file without a plan", tool("Edit", third, said("build"), a, b), True),
             ("same file again", tool("Edit", {"file_path": "/app/B.swift"}, said("build"), a, b), False),
-            ("plan passed before 'go'", tool("Edit", third, said("build"), plan, said("go"), a, b), False),
+            ("plan passed before 'go'", tool("Edit", third, said("build"), *plan(), said("go"), a, b), False),
+            ("a plan that still lists problems", tool("Edit", third, said("build"), *plan("3 choices; 10 problems"), a, b), True),
+            ("many edits and no verification", stop(said("build"), a, b, used("Edit", **third)), True),
+            ("verified after the last edit", stop(said("build"), a, b, used("Edit", **third), verify), False),
+            ("edited again after verifying", stop(said("build"), a, b, used("Edit", **third), verify, a), True),
+            ("edits of an earlier request", stop(said("build"), a, b, used("Edit", **third), said("why?")), False),
+            ("the same stop is not refused twice", stop(said("build"), a, b, used("Edit", **third), stop_hook_active=True), False),
             ("a selftest is not a plan", tool("Edit", third, said("build"), sh("python3 build_plan.py --selftest"), a, b), True),
             ("a summary is not the person", tool("Edit", third, said("build"), a, b, said("This session is being continued from")), True),
             ("edits through the shell count", bash("sed -i s/a/b/ C.swift", said("build"), a, b), True),
