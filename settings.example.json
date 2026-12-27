@@ -2,28 +2,50 @@
   "hooks": {
     "UserPromptSubmit": [
       {
-        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/planning_gate.py"}]
+      },
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/decision_notice.py"}]
+      },
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/later.py"}]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|.*show_widget",
-        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/planning_gate.py"}]
       },
       {
-        "matcher": "Write|Bash|mcp__.*(computer|browser_batch|control)",
-        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/tools_first.py"}]
-      }
-    ],
-    "Stop": [
+        "matcher": "Write|Bash|mcp__.*(computer|control|browser_).*",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/tools_first.py"}]
+      },
       {
-        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/planning_gate.py"}]
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/decision_notice.py"}]
       }
     ],
     "PostToolUse": [
       {
         "matcher": "Read|Edit|Write",
-        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/assistant-workflow/hooks/decision_notice.py"}]
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/decision_notice.py"}]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/planning_gate.py"}]
+      },
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/tools_first.py"}]
+      },
+      {
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/decision_notice.py"}]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact|clear",
+        "hooks": [{"type": "command", "command": "python3 \"$HOME\"/.claude/let-me-taste/hooks/decision_notice.py"}]
       }
     ]
   }

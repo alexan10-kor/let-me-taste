@@ -16,8 +16,11 @@ jobs:
           uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/py"
           echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - name: every tool's selftest
-        run: python3 --version && python3 tools/selftest_all.py tools hooks --strict
+        run: python3 --version && python3 tools/selftest_all.py tools hooks examples --strict
       - name: every tool declares its output
-        run: python3 tools/tool_registry.py tools hooks skills --out "$RUNNER_TEMP/TOOLS.md" --strict
+        run: python3 tools/tool_registry.py tools hooks skills examples --out "$RUNNER_TEMP/TOOLS.md" --strict
+      - name: the plugin and settings.example.json wire the same hooks
+        shell: bash
+        run: diff <(grep -oE 'hooks/[a-z_]+\.py|"matcher".*|^    "[A-Za-z]+"' hooks/hooks.json) <(grep -oE 'hooks/[a-z_]+\.py|"matcher".*|^    "[A-Za-z]+"' settings.example.json)
       - name: example decisions are consistent
         run: DECISIONS_DIR=examples/decisions python3 hooks/decision_notice.py --check

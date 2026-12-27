@@ -1,44 +1,38 @@
-# Measuring contribution: acceptance, not activity
+# Measuring rework: decisions that had to be reversed
 
-Counting what an AI did (messages, files, tasks) says nothing about whether it helped. This kit measures whether its work was **taken as offered**, and what it cost when it was not.
+Counting what an AI did (messages, files, tasks) says nothing about whether it helped. Counting how often the person accepted its proposals says little more: people accept things that turn out wrong. What costs most is a decision that was made, built on, and then reversed. So this kit counts those.
 
-```
-contribution = acceptance rate × value per accepted item − failure rate × cost to undo a failure
-```
+A reversal is not bad in itself. People learn new things and change their minds, and a tool that punished that would be harmful. Each replaced decision therefore names its reason in `decisions/<id>.md`:
 
-- **Acceptance rate** – of the decisions the AI asked for, how many the person settled by picking an offered option, with nothing added.
-- **Value per accepted item** – what the accepted work is worth to the person (time saved, a decision made sooner). Estimate it per kind of work; it is not in the transcript.
-- **Failure rate** – how often agreed work had to be redone.
-- **Cost to undo** – how much it takes to find and reverse a failure. The [delegation matrix](https://github.com/alexan10-kor/team-ledger/blob/main/docs/delegation-matrix.md) exists to keep this low.
-
-Two ways to raise contribution: make options a person can take as they are, and make wrong work cheap to notice and reverse.
-
-## What `collab_metrics.py` counts
-
-Source: Claude Code session transcripts (`~/.claude/projects/<project>/*.jsonl`). Rows repeated by resumed or forked sessions are counted once.
-
-| Metric | Counted as | Reading it |
+| `superseded_because` | Meaning | Counts |
 |---|---|---|
-| Acceptance | assistant message with ≥2 labelled options (`A.` `B.` or `가.` `나.`) and a question → the reply picks a label or approves, with ≤6 extra characters | options fit the decision |
-| With additions | picked an option but added conditions | options were close; what was added shows what the AI missed |
-| Outside options | answered with something not offered | options missed the real choice |
-| Re-ask | "what do you mean", "too long", … | the structure may be right but the form was not |
-| Rework | "start over", "revert", "redo", … | agreed scope or output was wrong |
+| `missed context` | something already recorded would have changed the decision, and nobody brought it up | yes |
+| `misunderstood` | the assistant built or decided something other than what was asked | yes |
+| `new information` | a fact that was not available at the time | no |
+| `changed mind` | the person now prefers something else | no |
 
-A reply that answers several numbered requests at once (`1. A 2. ok`) counts as accepted only if every item is.
+Only the first two are failures an assistant can prevent. When you are not sure which one applies, ask the person; do not pick the flattering one.
 
-**Limits.** These are wording proxies. Decision requests are only detected when options carry labels, which is one reason the `decision-request` skill asks for them. Before acting on a change, print a sample with `--examples 20` and check it against the conversation. Patterns are overridable with `--patterns file.json`.
-
-## Using it as a loop
+## What `collab_metrics.py` prints
 
 ```bash
-python3 tools/collab_metrics.py ~/.claude/projects/<project> --days 14 --history metrics_history.jsonl
+python3 tools/collab_metrics.py                                            # this project's decisions/
+python3 tools/collab_metrics.py ~/.claude/projects/<project> --days 14     # and lines worth checking
 ```
 
-With `--history`, each run is appended and compared with the previous one; the exit code is 1 when acceptance falls by 5 points or re-ask / rework rise by 1.5 points. The `task-retro` skill reads the result at the end of a task and turns each regression into at most three rule changes for the person to approve.
+1. Replaced decisions by reason, and how many of all decisions had a preventable one. Replaced decisions without a reason are listed so you can add it.
+2. With transcripts: for everything `build_plan.py` planned, how many messages the person wrote from the first plan to the last comparison, and how often the problem sentence or the solution changed after something had been built. A change before building is not counted: that is what the earlier steps are for.
+3. With transcripts: the lines in which the person seems to correct or undo something ("start over", "that's not what I asked", "we already decided"), word for word. Summaries, tool output, messages from other programs and rows repeated by resumed sessions are left out. There is no rate, because wording is too weak a signal to count. Read the lines and record the real reversals as decisions.
 
-## Checking that the number moves for the right reason
+`task-retro` reads all of it at the end of a task and proposes at most three rule changes for the person to approve.
 
-1. **Who actually did it** – an accepted option counts for the AI only if the person did not already have the answer. "Outside options" replies show what the person brought.
-2. **Before and after** – change one rule, then compare the same metric over the same length of period.
-3. **Attribute to a link** – when acceptance drops, split it by kind of request (scope, method, approval) before changing anything; a drop in one kind usually has one cause.
+## Why the reply is part of this
+
+A wrong problem costs a sentence while it is defined, and the whole result once it is built. Whether it shows early depends on what the person gets to see at each step. So each step's tool prints what that step needs from the person, and the counts above say whether wide changes move to earlier steps. Fewer messages alone is not the goal: a short task that solves the wrong problem is short too.
+
+## Limits
+
+- Problems reopened after building are only seen when both plans went through `build_plan.py` and name the same files or the same problem.
+- It only sees decisions that were written down.
+- One person makes few decisions, so a difference of two or three reversals between two periods is not evidence of anything. The tool prints the numbers next to the share for that reason.
+- This kit has not been shown to lower the number. What the selftests show is narrower: each gate stops the case it was written for.

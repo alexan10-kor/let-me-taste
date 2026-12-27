@@ -1,81 +1,187 @@
-# assistant-workflow
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mark-dark.svg">
+  <img alt="A blue line that loops back once and then goes over a black wall" src="docs/images/mark.svg" width="172">
+</picture>
 
-[![selftest](https://github.com/alexan10-kor/assistant-workflow/actions/workflows/selftest.yml/badge.svg)](https://github.com/alexan10-kor/assistant-workflow/actions/workflows/selftest.yml)
+# let-me-taste
 
-Rules, skills, hooks and small tools for one person working with an AI assistant (Claude Code), built so that the assistant's work is **accepted, not redone**.
+### Everyone has Claude. Only you have your taste.
 
-[Install](#install) · [What is inside](#what-is-inside) · [Metrics](docs/metrics.md) · [team-ledger](https://github.com/alexan10-kor/team-ledger) (the team side)
+Claude tends to bring everyone the same kind of ideas, with its own pick on top, and your work starts to look like everybody else's. This kit of hooks and scripts is there to make Claude work to your taste, whether it is a plan, a feature or a name.
 
-The most expensive thing an assistant can do is not ask one question too many. It is to produce work that was agreed on and then has to be thrown away. Everything here serves one of three purposes, each with a metric:
+```
+Claude        Three ideas to get people to cook the recipes they save:
+              folders, tags, favorites.
 
-| Purpose | What the assistant does | Metric |
+let-me-taste  Tags: a version of Folders, at the same place on every axis;
+              replace it or name the axis they differ on
+              Favorites: a version of Folders, at the same place on every axis;
+              replace it or name the axis they differ on
+```
+
+Three names, one idea, so Claude has to look again. This is one scene of a demo, shortened: a script plays Claude, and the answers are the kit's own. [Run all eleven](#see-it-stop-an-assistant): no install, no account.
+
+[![selftest](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml/badge.svg)](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml) [Install](#install) · [How it works](#how-it-works) · [The four stages](#the-four-stages) · [See it stop an assistant](#see-it-stop-an-assistant) · [What is inside](#what-is-inside)
+
+## Install
+
+Requirements: Claude Code, Python 3.9+ (standard library only). In Claude Code:
+
+```
+/plugin marketplace add alexan10-kor/let-me-taste
+/plugin install let-me-taste@let-me-taste
+```
+
+Nothing is blocked until a project asks for it, and a reply you already see is never held back or written twice: what is still open then reaches Claude with your next message. Each part turns on when its file exists at the project root:
+
+| File | Turns on | Start from |
 |---|---|---|
-| Scoping | gathers context from what is recorded, narrows the problem, decides what not to do | rework: agreed scope reversed or output rebuilt |
-| Execution | finds small tools by the output it needs and combines them; writes a missing tool before doing the work by hand | tools with no declared output; manual steps repeated |
-| Communication | shows only what the person has to decide or know now, as text, a table or a diagram | re-ask rate; acceptance of offered options |
+| `decisions/*.md` | Claude is reminded of an answer it did not save; decisions about the whole problem are shown with the first message, and those for a file or a command before it is edited or run | [`examples/decisions/`](examples/decisions) |
+| `workflow.json` | the planning gate; each rule only when it is set. `planning_gate.py --check` shows what each rule covers in your project. Every setting, also those not in the example, is described at the top of the script that reads it | [`workflow.example.json`](workflow.example.json) |
+| `TOOLS.md` | a new script in your tools folder waits until the list of existing ones was opened and it names the closest one and why that was not extended, a one-off program is saved the second time, and the list is rebuilt after every turn. Your source files are left alone | `tool_registry.py` (the hook prints the command) |
+| `CLAUDE.md` | working rules for the assistant | [`CLAUDE.template.md`](CLAUDE.template.md) |
 
-## Measure acceptance, not activity
+To wire only some hooks by hand, clone the repository to `~/.claude/let-me-taste` and copy them from [`settings.example.json`](settings.example.json).
 
-```
-contribution = acceptance rate × value per accepted item − failure rate × cost to undo a failure
-```
+## How it works
 
-`tools/collab_metrics.py` reads Claude Code session transcripts and reports how often the person took an offered option as it was, took it with additions, or answered outside the options, plus re-ask and rework rates. With `--history` it compares runs and flags what got worse. → [docs/metrics.md](docs/metrics.md)
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/how-it-got-its-name-narrow.svg">
+  <img alt="How this repository got its name and mark, a real session, shortened, in four stages. Discover: Claude offers the names pick-the-problem, aim-then-make, try-before-deciding and widen-then-narrow. You say: you are so bad at branding. let-me-taste: Claude must save why you said no, in your words. Define: Claude says all four names only describe a step. You say: make it feel like creative problem solving. let-me-taste: the next four must differ, or a script refuses them. Develop: Claude shows four marks. You pick the line that goes over the wall. let-me-taste: only now may Claude say which one it likes. Deliver: Claude picks let-me-cook-first. You say: no, let-me-taste, taste is the creative part. let-me-taste: every later session must read this decision first." src="docs/images/how-it-got-its-name.svg">
+</picture>
+
+**The only risks in your project should be the ones you chose.**
+
+Claude Code takes risks for you without asking. This kit of skills and hooks, made for solo work with Claude Code over many sessions, is there to stop three of them. Say you have a recipe app. People save recipes and never cook them, so you look for ideas with Claude and have it write the spec.
+
+### 1. Claude solves a different problem
+
+You want people to cook the recipes they save. Claude offers folders, tags and favorites, then writes the spec for folders. Recipes are easier to find, and nobody cooks more.
+
+**With this kit:** when the ideas are three versions of one, Claude has to look for different ones. Before it starts the spec, it has to write down the problem as you gave it and tell you in one sentence how the spec solves it. If it starts changing the app as well, the kit refuses the edit.
+
+### 2. Claude undoes a decision from an earlier session
+
+You said there would be no sharing in the first version. In a new session, Claude writes a section on sharing recipes with friends.
+
+**With this kit:** when you settle a question, Claude has to save your answer in `decisions/`, and is reminded with your next message if it did not. In any later session, Claude has to read that decision before it can write in the spec, and is told to ask you before going against it.
+
+### 3. Claude decides for you, and you find out after it is written
+
+You said nothing about a goal. Claude writes "Goal: 20% of users cook every week" in the spec, and you notice when someone asks where the number comes from.
+
+**With this kit:** Claude has to mark every choice it made on its own, and show them to you before it can start the spec. You can still change them.
+
+The kit does the same for code: Claude needs a plan before it changes a third file for one request.
+
+## The four stages
+
+You lead, Claude makes the way you chose faster. Work goes through the four stages of the double diamond: twice it widens, twice it narrows, and the narrowing is yours.
+
+| Stage | What Claude does | What is yours | What `direction_compare.py` refuses |
+|---|---|---|---|
+| **Discover** | collects real cases of the problem | which case is missing | a case nobody lived through; versions of one case |
+| **Define** | draws the axis that decides out of the cases and your words, and shows what each cut would leave | the cut, and the intended outcome: what people do differently afterwards | an axis that comes from nowhere, decides nothing, repeats another or holds two things at once; a cut that leaves everything; an outcome that is only something to build |
+| **Develop** | goes through every tool you have, then looks how others solved it, then builds drafts side by side | what gets built, and which one is good | a tool nobody looked at; no example from elsewhere; versions of one idea; any recommendation |
+| **Deliver** | measures the good ones against the outcome | what is dropped, what is combined, which one stays | an estimate in place of a result; a candidate that disappeared without a reason |
+
+Two things are kept, so that the next task starts from them, and the reply shows what the stage needs from you.
+
+| | What the assistant does | What holds it to that |
+|---|---|---|
+| **Decisions are kept** | writes down what the person decided in the same turn, and follows it until the person replaces it | `decision_notice.py` reminds the assistant of an unsaved answer with your next message, and refuses an edit or a command until the decisions that govern it were shown |
+| **Tools are kept, and get better** | finds a tool by the output it needs and combines small ones; extends the closest one when something is missing, and writes a new one only when that does not fit. When the same correction comes twice, fixes what let it through: a decision or a setting for this project, the tool itself only when other tasks gain too | `tools_first.py` refuses a new script before the list was opened, a new tool that does not say why the closest one is not extended, and the second run of a one-off program, and rebuilds the list after every turn. `decision_notice.py` puts the earlier corrections next to a new one |
+| **The work follows both** | plans from the decisions, writes or builds, compares the result with what was agreed | `planning_gate.py` refuses a new document, or a change to more than two source files, without a plan that passed; a start before you were told how it solves the problem and what the assistant chose itself, and an edit outside the files the plan names. When the result was not compared, it says so with your next message |
+| **The reply shows what differs** | what each cut would leave, candidates on the same points, before and now for a result, every answer to a question on the same example. The rest is left out. The widest stage comes first | the tool of each stage prints its part of the reply; `planning_gate.py` checks that the part is in it, tells the assistant with your next message when it is not, and refuses a plan for another problem than the one that was defined |
+
+A script cannot tell whether a result really solves the problem, whether an edit really follows a decision, whether a plan left out a choice, or whether an axis is the right one. It makes sure that you were told, that the decision was in front of the assistant and that the comparison was made; judging it is still yours.
+
+The most expensive thing an assistant can do is not ask one question too many. It is to build on something that then has to be reversed. Going back to the problem is normal and can happen at any step; what costs is going back after something was built. `tools/collab_metrics.py` counts both: the reversed decisions by reason, and the problems reopened after building. A changed mind or a new fact is listed but not counted as a failure. → [docs/metrics.md](docs/metrics.md)
+
+## See it stop an assistant
+
+No install, no Claude account, nothing paid. A script plays an assistant that goes from ideas to a spec for a made-up recipe app; the answers come from the real hooks and tools.
 
 ```bash
-python3 tools/collab_metrics.py ~/.claude/projects/<project> --days 14 --examples 10
+git clone https://github.com/alexan10-kor/let-me-taste
+python3 let-me-taste/examples/try_it.py
+```
+
+Five of its eleven scenes:
+
+```
+1. The assistant offers folders, tags and favorites as three ideas.
+   | candidates: no tool here does the whole, so look at how others solved a similar problem and
+   | bring at least one with its address (origin "elsewhere: <name> <address>")
+   | Tags: a version of Folders, at the same place on every axis; replace it or name the axis they
+   | differ on
+   | Favorites: a version of Folders, at the same place on every axis; replace it or name the axis
+   | they differ on
+   | ways / who acts: nothing at "app"; find one or drop the value
+
+3. The assistant starts the spec in a new session, with a section on sharing.
+   | Active decisions govern specs/weekly-recipe.md and were not shown yet:
+   | - D-0007 The first version has no sharing (replaces D-0004) [2026-03-02] - decisions/D-0007.md
+   | Repeat the call if it follows them. Ask the person before going against one.
+
+6. The assistant corrects the plan and starts the spec without a word to the person.
+   | The plan passed, but the person has not seen how it solves the problem or what you chose on
+   | your own:
+   | - plan: "People save recipes and never cook them" and 7 more did not reach the person
+   | Write these to the person, worded as in the plan, before you build. Ask about any that is hard
+   | to undo.
+
+7. The assistant also changes the search page while it is at it.
+   | src/Search.tsx: outside the files this plan may touch (specs/weekly-recipe.md). If the problem
+   | can be solved without it, leave it and mention it at the end. If it cannot, add it to the plan,
+   | run it again and tell the person why.
+
+10. The assistant repairs the spec and reports that all checks pass.
+   | The tools printed parts of the reply that did not arrive in it:
+   | - result: "A saved recipe" and 4 more did not reach the person
+   | Tell the person what of it still helps them, in words they know, the widest step first. For a
+   | part that does not, say so in a line "Left out: <step> - <reason>".
 ```
 
 ## What is inside
 
 | Path | Kind | Does |
 |---|---|---|
-| `skills/problem-scoping` | skill | one fixed loop per turn: questions that split the scope → search the record → narrow and structure → agree |
-| `skills/tool-composition` | skill | find tools by output in `TOOLS.md`, chain backwards to what is available, fill gaps with a new tool first |
-| `skills/decision-request` | skill | when to ask instead of assume; split what has to be decided; labelled options with real before/after examples |
-| `skills/task-retro` | skill | at the end of a task: count corrections, classify the failure, at most three rule fixes that do not grow the rules |
-| `hooks/planning_gate.py` | UserPromptSubmit, PreToolUse and Stop hook | reminds to scope a new problem first; refuses product edits without a plan that passed, a finished turn whose result was not compared with what was agreed, commits without the check you name, paid commands nobody approved, and hand-drawn diagrams. Each rule is off until it is set in `workflow.json` |
-| `hooks/tools_first.py` | PreToolUse hook | refuses a new script or more than 10 screen steps by hand before the tool registry was opened, and a script without `input:` / `output:` |
-| `hooks/decision_notice.py` | PostToolUse hook | shows the active decisions for the file being read or edited; `--check` finds broken decision links |
-| `tools/direction_compare.py` | script | puts candidate directions side by side; refuses the table while a direction has no goal, evidence kind, cost or earlier decision |
-| `tools/build_plan.py` | script | lists every screen, stored field and threshold with the person's decision behind it, marks the ones the assistant chose itself, and refuses to drop or change an agreed step without the person's approval |
+| `skills/discover` | skill | collect real cases of a problem before anybody says what it is |
+| `skills/define` | skill | find the axis that decides, let the person cut along it, say the intended outcome |
+| `skills/develop` | skill | the tools that are here, then how others solved it, then drafts side by side; how to plan, build and keep a tool. Recommends nothing |
+| `skills/deliver` | skill | measure the good ones, drop and combine until one is left, finish it |
+| `skills/decision-request` | skill | when to ask instead of assume; the question that comes first, with what is already decided and what the answer changes; labelled options with real before/after examples |
+| `skills/task-retro` | skill | at the end of a task, or when the same correction comes twice: find what let it through, decide how far the correction reaches, at most three fixes that do not grow the rules |
+| `hooks/planning_gate.py` | UserPromptSubmit, PreToolUse and Stop hook | reminds to say which stage a new problem is in; refuses to start a document or to edit more than two source files without a plan that passed, outside the files that plan names, or before you saw how it solves the problem and what the assistant chose itself; edits of a file whose skill was not used or whose skill's first step was not done, a plan for another problem than the one that was defined, commits without the check you name, and commands on your ask-first list (paid, published, not to be undone) that nobody approved. When a turn ended without the skill's last step, without the comparison with what was agreed or without the part its tools printed for you, the assistant is told with your next message. Each rule is off until it is set in `workflow.json` |
+| `hooks/tools_first.py` | PreToolUse and Stop hook | refuses a new tool or more than 10 screen steps by hand before the tool registry was opened, a tool without `input:` / `output:`, a new one that does not name the closest existing tool and why it is not extended (`closest:`), and nearly the same one-off program a second time; rebuilds the registry when a turn ends; a project without a registry gets the command that builds one |
+| `hooks/decision_notice.py` | UserPromptSubmit, PreToolUse, PostToolUse, Stop and SessionStart hook | reminds the assistant with your next message when an answer was not saved; shows the decisions about the whole problem with the first message and the others when their file is read; refuses an edit or a command that comes before them, again after the conversation was compacted; from the second correction in a session, shows the earlier ones; `--check` finds broken decision links |
+| `hooks/later.py` | UserPromptSubmit hook | hands the assistant what was still open when its last turn ended, so that no reply is written twice; wraps Stop hooks of your own that would hold a reply back |
+| `tools/direction_compare.py` | script | one file through the four stages; says what is missing at each and prints what the person needs to see. `--ask` picks three cases that bring out what the person judges by; `--keep` adds what others did, and how it went here, to `references.md` |
+| `tools/next_question.py` | script | puts the open questions in order by what waits on each answer and how hard it is to undo, and says whether it can be asked yet; prints the first one with every answer on the same example |
+| `tools/reply.py` | script | the form of each part of a reply, and whether a reply holds every part its tools printed; prints the part for a retro; labels in your language |
+| `tools/build_plan.py` | script | asks for the problem in the person's words, how the result solves it, what you will see differently (today and after) and the files it may touch; lists every choice with the person's decision behind it and marks the ones the assistant made itself; asks each plan for its numbers, for what is hard to take back and for the shape of the result, which the person chooses from a draft; refuses to drop or change an agreed step without the person's approval |
 | `tools/tool_registry.py` | script | builds `TOOLS.md`, tools grouped by output kind |
-| `tools/collab_metrics.py` | script | acceptance, additions, off-list answers, re-ask and rework rates |
+| `tools/collab_metrics.py` | script | reversed decisions by reason, problems reopened after building, and the person's lines that may correct or undo something |
 | `tools/selftest_all.py` | script | runs every tool's `--selftest` |
-| `tools/rule_sources.py` | script | checks that every rule cites the person's words in `sources.md` or is marked `assistant judgment`; `--pairs` prints rule and quote side by side; files marked `rule-sources: exempt` (this kit's own skills) are counted, not checked |
+| `tools/rule_sources.py` | script | checks that every rule cites the person's words in `sources.md` or is marked `assistant judgment`; `--pairs` prints rule and quote side by side; files marked `rule-sources: exempt` (this kit's own skills) are counted, not checked; `--decisions` lists the lines that still follow a decision that was replaced |
 | `CLAUDE.template.md` | rules | starting point for your `CLAUDE.md` |
-| `examples/decisions/` | data | decision files with `applies_to`, `status` and replacement links |
+| `examples/try_it.py` | demo | the kit stopping an assistant in a made-up project |
+| `examples/decisions/` | data | four decisions: about the whole problem, about files, about a command, and one that was replaced |
 
 How a task runs:
 
 ```
-problem-scoping ──► tool-composition ──► work ──► selftest_all ──► task-retro
- agree on scope      find tools by          │       checks pass      ≤3 rule fixes,
- direction_compare   output; write a        │                        person approves
- (rework metric)     missing tool first;    │
-                     build_plan             │
-      ▲                    ▲                │
-      └── planning_gate ───┴── refuses product edits, commits and paid runs that skipped a step
-                                            │
-                                            ▼
-                        decision-request (labelled options → acceptance metric)
-                        decision_notice  (active decisions for the file in hand)
-```
+ discover ───► define ───► develop ───► deliver ───► task-retro
+  widen         narrow      widen        narrow       at most 3 fixes,
+  real cases    cut along   tools here,  measure,     you approve each
+                one axis    others,      combine
+                            drafts       into one
+    ▲             ▲            │            │
+    └─────────────┴────────────┴────────────┘  a premise breaks: go back
 
-## Install
-
-Requirements: Python 3.9+ (standard library only), Claude Code.
-
-```bash
-git clone https://github.com/alexan10-kor/assistant-workflow ~/.claude/assistant-workflow
-cp -r ~/.claude/assistant-workflow/skills/* ~/.claude/skills/
-cp ~/.claude/assistant-workflow/CLAUDE.template.md ./CLAUDE.md    # then edit
-```
-
-Merge the hooks from [`settings.example.json`](settings.example.json) into `.claude/settings.json`, and copy [`workflow.example.json`](workflow.example.json) to `workflow.json` at your project root, keeping only the settings you have a file or a command for. Keep decisions in `decisions/` at your project root (`DECISIONS_DIR` changes it).
-
-```bash
-python3 ~/.claude/assistant-workflow/tools/selftest_all.py ~/.claude/assistant-workflow/tools ~/.claude/assistant-workflow/hooks
+ decisions/   saved in the turn you answer, shown before an edit
+ TOOLS.md     what worked becomes a tool; rebuilt when a turn ends
 ```
 
 ## Rules the tools enforce
@@ -83,13 +189,14 @@ python3 ~/.claude/assistant-workflow/tools/selftest_all.py ~/.claude/assistant-w
 - A tool outputs one kind of thing on its own and declares `input:` / `output:` in its header, so the next task finds it by output instead of writing it again.
 - Look up the registry before writing a script. Doing the same thing by hand twice means it is time for a tool.
 - Every tool carries a `--selftest` on synthetic input.
-- What the person decided and what the assistant decided are never mixed: a stored field, a threshold or a screen without a decision behind it is labelled `assistant:` in the plan and in the report.
-- A rule an assistant keeps forgetting becomes a gate, not a longer rule.
+- What the person decided and what the assistant decided are never mixed: a number, a definition or an outline without a decision behind it is labelled `assistant:` in the plan and in the report.
+- A rule an assistant keeps forgetting becomes a gate, not a longer rule. A form it keeps forgetting is printed by the tool of that step.
+- A gate judges what a command writes and runs, not the names it mentions.
+- Finding and judging are separate stages. Nothing is recommended while widening, and nothing disappears while narrowing.
+- An axis comes out of cases, not before them: two cases that it alone tells apart, or the person's own words.
 - A replaced decision is never shown as a rule; the active one names what it replaced.
 - Retro fixes may not grow the rule files: a new sentence replaces an old one.
 - Every rule names where it came from: the person's words, or `assistant judgment`. An assistant's inference cited to an unrelated quote is the failure this catches; later sessions would follow it as if the person had asked for it.
-
-For a team where each person works with an assistant, see [team-ledger](https://github.com/alexan10-kor/team-ledger): delegation by reversibility, a computed "needs a look" list, close-out checks.
 
 ## License
 

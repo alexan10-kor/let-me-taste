@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# input: rule files (markdown cards or numbered rules) and a sources ledger (sources.md)
-# output: rule source report; one row per rule with backed / assistant judgment / missing / unknown id, exit 1 on broken links
+# input: rule files (markdown cards or numbered rules) and a sources ledger (sources.md); with --decisions, any markdown and the project's decision files
+# output: rule source report; one row per rule with backed / assistant judgment / missing / unknown id, or one row per line that still follows a replaced decision; exit 1 on broken links
 """Check that every rule says where it came from.
 
 Rules written by an assistant drift: a rule the assistant inferred gets cited to
@@ -29,11 +29,17 @@ question; `--pairs` prints each rule beside its quotes so the person or the assi
 can read them side by side. A rule whose quote does not say what the rule says is
 relabelled assistant judgment or deleted.
 
+A rule can also go stale: it cites a decision that was right when the rule was written and was replaced since. `--decisions ROOT` reads the
+decisions of the project at ROOT the way hooks/decision_notice.py does (its "decisions" settings in workflow.json included) and lists every
+line that cites a replaced one. A line that names the replacement too is history, not a rule, and is left alone. An id written
+"project:D-0003" is found as "D-0003" as well, unless another project's name stands in front of it.
+
 Usage:
     python3 tools/rule_sources.py RULE_FILE_OR_DIR ... [--sources sources.md] [--pairs]
+    python3 tools/rule_sources.py RULE_FILE_OR_DIR ... --decisions ROOT
     python3 tools/rule_sources.py --selftest
 
-Exit code: 1 when a rule has no source, cites an unknown id, or cites a row with no quote.
+Exit code: 1 when a rule has no source, cites an unknown id, or cites a row with no quote; with --decisions, when a line follows a replaced decision.
 """
 import argparse
 import contextlib
@@ -153,6 +159,26 @@ def check(targets, ledger_path):
     return rows
 
 
+def stale(targets, root):
+    """[(where, cited id, what replaced it, line)] for lines that cite a decision no longer active."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks"))
+    import decision_notice
+    known = {str(d.get("id")): d for d in decision_notice.load(root) if d.get("id")}
+    heads = {re.sub(r"\d+$", "", i.split(":")[-1]) for i in known}
+    if not heads:
+        sys.exit(f"no decisions found for {root}; check \"decisions\" in its workflow.json")
+    cited = re.compile(r"(?:([\w-]+):)?((?:" + "|".join(map(re.escape, sorted(heads, key=len, reverse=True))) + r")\d+)")
+    short, out = {i.split(":")[-1]: i for i in known}, []
+    for path in rule_files(targets):
+        for n, line in enumerate(open(path, encoding="utf-8"), 1):
+            for project, name in cited.findall(line):
+                d = known.get(f"{project}:{name}" if f"{project}:{name}" in known or project else short.get(name, name))
+                new = str((d or {}).get("superseded_by") or "")
+                if d and d.get("status") == "superseded" and not (new and new.split(":")[-1] in line):
+                    out.append((f"{path}:{n}", name, new or "not recorded", line.strip()))
+    return out
+
+
 def report(rows, pairs):
     counts = {}
     for r in rows:
@@ -211,7 +237,15 @@ def selftest():
         assert [r[3] for r in rows] == ["exempt"], rows
         with contextlib.redirect_stdout(io.StringIO()):
             assert report(rows, False) == 0
-    print("selftest passed: backed · assistant judgment · missing · unknown id · empty quote · inline source · code blocks skipped · exempt file")
+        os.makedirs(os.path.join(d, "log"))
+        for name, state in (("7", '[{"v": "on"}, {"v": "gone", "why": "new one app:K-9"}]'), ("9", '[{"v": "on"}]')):
+            open(os.path.join(d, "log", name + ".md"), "w").write('---\n{"key": "app:K-%s", "state": %s}\n---\n' % (name, state))
+        open(os.path.join(d, "workflow.json"), "w").write('{"decisions": {"files": "log/*.md", "words": {"on": "active", "gone": "superseded"}, "fields": '
+                                                          '{"id": "key", "status": "state.-1.v", "superseded_by": "state.-1.why ~ new one (\\\\S+)"}}}')
+        old = os.path.join(d, "old.md")
+        open(old, "w").write("Left column decides (app:K-7).\nRight column decides (K-9).\nK-7 was replaced by K-9.\nSee K-7.\nother:K-7 is not ours.\n")
+        assert [(w.rsplit(":", 1)[1], i, n) for w, i, n, _ in stale([old], d)] == [("1", "K-7", "app:K-9"), ("4", "K-7", "app:K-9")], stale([old], d)
+    print("selftest passed: replaced decisions · backed · assistant judgment · missing · unknown id · empty quote · inline source · code blocks skipped · exempt file")
     return 0
 
 
@@ -220,12 +254,20 @@ def main():
     ap.add_argument("targets", nargs="*")
     ap.add_argument("--sources", default="sources.md")
     ap.add_argument("--pairs", action="store_true", help="print each rule beside its quotes for reading")
+    ap.add_argument("--decisions", metavar="ROOT", help="list the lines that cite a decision replaced in the project at ROOT")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     if not a.targets:
         ap.error("give rule files or folders")
+    if a.decisions:
+        found = stale(a.targets, a.decisions)
+        print("| where | follows | replaced by | line |\n|---|---|---|---|")
+        for where, name, new, line in found:
+            print(f"| {where} | {name} | {new} | {line[:160]} |")
+        print(f"\n{len(found)} problems")
+        return 1 if found else 0
     return report(check(a.targets, a.sources), a.pairs)
 
 

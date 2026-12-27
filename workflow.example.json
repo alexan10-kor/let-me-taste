@@ -1,13 +1,29 @@
 {
-  "goals": {"path": "goals.json", "name_field": "name"},
-  "record_search": ["python3", "tools/search.py"],
+  "decisions": {
+    "question": "^[\\s>*-]*\\**Situation:",
+    "nothing_to_save": "No decision to save:\\s*\\S",
+    "said": "\\b(from now on|let's go with|we will|no longer)\\b",
+    "correction": ""
+  },
+  "reply": {
+    "words": {}
+  },
   "planning_gate": {
-    "new_problem": "\\b(problem|direction|redesign|strategy|bottleneck|what should|how should|why do (we|people))\\b",
-    "product_files": "\\.(swift|kt|tsx?|vue)$",
+    "new_problem": "\\b(problem|direction|redesign|strategy|bottleneck|migrate|what should|how (should|can|do) (we|i)|why (do|does|did|is|are))\\b",
+    "documents": "(^|/)(specs?|proposals?|reports?)/.*\\.(md|html|tex|docx?)$",
+    "product_files": "\\.(go|rs|py|rb|java|kt|cs|c|cc|cpp|swift|php|ex|scala|[jt]sx?|vue|svelte|sql|r|ipynb|tf|ya?ml)$",
     "file_limit": 2,
     "before_commit": [],
+    "skill_first": [],
+    "skill_steps": [],
     "verify_on_stop": true,
-    "paid_commands": ["claude -p"],
-    "diagram": {"marker": "", "how": ""}
+    "reply_parts": true,
+    "ask_first": [
+      "claude -p",
+      "npm publish",
+      "terraform apply",
+      "terraform destroy",
+      "git push --force"
+    ]
   }
 }

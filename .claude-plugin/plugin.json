@@ -1,0 +1,7 @@
+{
+  "name": "let-me-taste",
+  "description": "Skills and hooks for one person working with Claude Code. They stop it from solving a different problem, undoing what you decided, or making your choices without telling you.",
+  "author": {"name": "alexan10-kor"},
+  "repository": "https://github.com/alexan10-kor/let-me-taste",
+  "license": "MIT"
+}
