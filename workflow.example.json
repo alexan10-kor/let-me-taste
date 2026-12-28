@@ -16,6 +16,8 @@
     "before_commit": [],
     "skill_first": [],
     "skill_steps": [],
+    "tools_named": {"word": "Tools"},
+    "fix_tool_first": {"fine": "Not the tool", "propose": "Tool to change"},
     "verify_on_stop": true,
     "reply_parts": true,
     "ask_first": [

@@ -1,6 +1,6 @@
 ---
 name: task-retro
-description: Run at the end of every task, before the completion report, and at once when the person makes the same correction a second time. Counts evidence in the session - corrections by the person, hook refusals, failed tool calls, repeated edits and commands - and the reversed decisions from collab_metrics.py; writes a cause for each item classified as a scoping, execution or communication failure; proposes at most three one-line rule fixes that do not grow the rule files; applies only the fixes the person approves and records each one. Triggers - task done, the same correction again, retro, self-check, what went wrong.
+description: Run at the end of every task, before the completion report, and at once when the person corrects something a tool, a rule or a hook let through. Counts evidence in the session - corrections by the person, hook refusals, failed tool calls, repeated edits and commands - and the reversed decisions from collab_metrics.py; writes a cause for each item classified as a scoping, execution or communication failure; proposes at most three one-line rule fixes that do not grow the rule files; applies only the fixes the person approves and records each one. Triggers - task done, a correction, retro, self-check, what went wrong.
 input: the session transcript, collab_metrics.py output
 output: approved rule fixes
 rule-sources: exempt
@@ -10,7 +10,7 @@ rule-sources: exempt
 
 Scripts named here are in `${CLAUDE_SKILL_DIR}/../../tools/`. When `workflow.json` names `stage_notes`, read that file first: it holds what this project adds, such as its own script that counts the evidence and the place where fixes are recorded.
 
-At the end of a task, find what went wrong in this session, trace each item to a cause, and change a rule, a hook or a tool so it does not happen again. Look at everything since the task began. When the person makes the same correction a second time, do not wait for the end: take steps 2 to 7 for that one item before you redo the result.
+At the end of a task, find what went wrong in this session, trace each item to a cause, and change a rule, a hook or a tool so it does not happen again. Look at everything since the task began. When the person corrects something that was let through, do not wait for the end or for a second time: change the tool first (`develop`, 9), and when only a rule, a skill or a hook would catch it, take steps 2 to 7 for that one item.
 
 ## Steps
 

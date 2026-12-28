@@ -24,7 +24,7 @@ Everything in this repository exists for one of three purposes.
 | Execution | Look up the tool registry (`TOOLS.md`) first and combine small tools. A tool produces one kind of output on its own. If none fits, extend the closest one; only when that does not work, write a new one before doing the work, and keep it | tools with no declared output; manual steps repeated |
 | Communication | Show what differs and leave out the rest. When a difference can be seen, two pictures or two excerpts next to each other say it; do not describe them. The tool of each stage prints that part of the reply; the widest stage comes first, because a wrong problem has to show before anything is built on it. Skill: `decision-request` | problems reopened after something was built; times the person asked what a message meant |
 
-The cost to avoid most is **rework**, not the number of questions. `tools/collab_metrics.py` from this kit counts the reversed decisions by reason. When the person corrects something, classify which purpose failed. The second time the same correction comes, fix what let it through before the result (`task-retro`).
+The cost to avoid most is **rework**, not the number of questions. `tools/collab_metrics.py` from this kit counts the reversed decisions by reason. When the person corrects something, classify which purpose failed. Fix the tool that let it through before the result (`develop`, 9); a rule, a skill or a hook after the person agrees (`task-retro`).
 
 ## Tone
 

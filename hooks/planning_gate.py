@@ -30,6 +30,20 @@ What is found when a turn ends never holds the reply back: the assistant is told
                     printed in a turn is not in what the assistant wrote to the person, it is told with the next message. Columns and labels may be
                     renamed and the words may change; the content of the cells may not be dropped. "Left out: <step> - <reason>" leaves one out. With it, a plan for another problem
                     than the one that was defined is refused: Define comes first again, or the reply says why it still holds.
+  "tools_named"     {"word": "Tools", "files": "<regex>"}, both optional. Opening the list of tools once in a long session is not using
+                    it, and a name out of memory is not a search. So every message of the person comes with a reminder, and the first file made for it
+                    waits until the registry was searched for this message and the assistant said which tools it will use, in a line the person sees:
+                    "Tools: `name`, `name`", every name standing in the registry. There is no way around a missing tool: the closest one is extended, or a
+                    new one is written into a tool folder and the registry rebuilt, and then it is named and used. A named tool that did not run, and a turn
+                    of work without a search, are told with the next message. "files" defaults to documents,
+                    product files and the files of skill_steps. "word" is that word in your language. Without a registry the rule is off.
+  "fix_tool_first"  {"fine": "Not the tool", "propose": "Tool to change", "files": "<regex>", "selftest": "<regex>", "passed": "<regex>"}, all optional. When the
+                    person corrects something that was made in this session, the tool that let it through is changed before the result: the missed case goes
+                    into its selftest, and the edit of the result waits until a script in a folder of the registry was changed and its selftest passed after
+                    that. Two lines to the person do instead: "Not the tool: <reason>", and "Tool to change: `<name>` - <what>" when only a rule, a
+                    skill or a hook would catch it, because those change after the person agrees. Files of the result that a one-off script wrote while no
+                    tool was changed are told with the next message: that step belongs in the tool. What sounds like a correction is the same as in
+                    decision_notice.py ("decisions": {"correction": "<regex>"} adds your language). "files" defaults as in tools_named.
   "content"         [{"tool": "<regex>", "field": "<name>", "when": "<regex>", "one_of": ["<regex>"], "say": "<what to do instead>"}]. A call of that tool whose
                     field matches "when" has to match one of the others: a drawing made by the project's own script, not by hand.
   "ask_first"       list of commands that cost money, reach other people or cannot be undone ("terraform destroy", "npm publish", "claude -p").
@@ -38,7 +52,8 @@ What is found when a turn ends never holds the reply back: the assistant is told
 
 A shell command counts as an edit of the files it writes or removes (redirects, cp, mv, rm, tee, sed -i, formatters told to write, Python
 that opens a file for writing), not of every file it mentions, and as a run of the programs it starts, not of every name in its text. When a write's target cannot be read from
-the command, every matching file it mentions counts. Files in the system's temporary folder never count.
+the command, every matching file it mentions counts. Files in the system's temporary folder never count, but a script that lies there is read when it is started:
+what it writes counts like an edit by hand.
 
 The gate never blocks on its own failure: an unreadable transcript or an error lets the call through. A workflow.json that is not
 valid JSON turns the gate off, so the next message says so.
@@ -60,6 +75,7 @@ import unicodedata
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"), os.path.dirname(os.path.abspath(__file__))]
 from reply import PART, found, lacks, part, words  # noqa: E402
+import tool_registry  # noqa: E402
 import later  # noqa: E402
 
 LONG_MESSAGE = 160     # shorter messages are answers or small requests, not new problems
@@ -73,6 +89,10 @@ STAGE_SKILLS = {"discover", "define", "develop", "deliver"}
 PROBLEM = re.compile(r"^Problem: *(\S.*?) *$", re.M)     # the first such line of what a tool printed, before the part for the person
 RECENT_MESSAGES = 2    # a plan shown before "go ahead" still counts
 TAIL_BYTES = 48 * 1024 * 1024
+SCRIPT_BYTES = 400_000
+SELFTEST, SELFTEST_PASSED, FINE, PROPOSE = r"--self-?test", r"\b(pass(ed)?|ok)\b", "Not the tool", "Tool to change"
+REASON_CHARS = 8       # a line that gives a reason has at least this many characters after the colon (assistant judgment)
+WORK_CALLS = 3         # a turn with more tool calls than this is work, not a look (assistant judgment)
 SKILL_CALL = re.compile(rb'"name": ?"Skill"')      # looked for in the whole transcript: a skill invoked early in a long session was still invoked
 LEFT_OUT = "Left out"
 NOT_PERSON = ("This session is being continued", "Stop hook feedback", "[Request interrupted", "<task-notification", "Caveat:",
@@ -88,6 +108,7 @@ KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}",
 WRAPPERS = {"env", "nohup", "sudo", "command", "exec", "timeout", "xargs", "nice", "caffeinate", "npx"}
 WRAPPER_ARG = re.compile(r"-.*|[\d.]+[smhd]?|\{\}|\w+=.*")
 SHELLS, PYTHON, OTHER_CODE = {"sh", "bash", "zsh"}, re.compile(r"python[\d.]*$"), {"node", "bun", "deno", "ruby", "perl", "osascript"}
+TOOL_FILES = {".py", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".swift", ".go"}
 OTHER_WRITE = re.compile(r"writeFile|appendFile|createWriteStream|File\.write|open\([^)]*['\"][wa>]")
 WRITES_WITH = {"yq": "-i", "clang-format": "-i", "gofmt": "-w", "goimports": "-w", "shfmt": "-w"}      # short flags that mean "write the file"
 LONG_WRITES = {"--write", "--in-place", "--inplace", "--fix"}
@@ -415,6 +436,7 @@ def effects(command):
             inline = [words[i + 1] for i, w in enumerate(words[:-1]) if re.fullmatch(r"-\w*[ce]", w)][:1]
             if (PYTHON.match(name) or name in SHELLS) and plain and not inline:
                 inline = [made[p] for p in [os.path.join(folder, os.path.expanduser(plain[0]))] if p in made]
+                inline = inline or [t for w in plain for t in scratch_script(os.path.join(folder, os.path.expanduser(w)))]      # a runner may be given the script
             if name == "cd":
                 folder = os.path.join(folder, os.path.expanduser(plain[0])) if plain else os.path.expanduser("~")
             elif name in ("cp", "mv", "install", "rsync") and len(plain) > 1:
@@ -445,6 +467,17 @@ def effects(command):
                 add(UNKNOWN)
     walk(HEREDOC.sub(cut, command), "")
     return frozenset(writes), tuple(tuple(w) for w in starts)
+
+
+def scratch_script(path):
+    """The text of a script in the temporary folder, as a list; empty for one of the project's own, which is a tool and answers for itself."""
+    try:
+        if path.endswith((".py", ".sh")) and temporary(path) and os.path.getsize(path) < SCRIPT_BYTES:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return [f.read()]
+    except OSError:
+        pass
+    return []
 
 
 def inline_programs(command):
@@ -645,6 +678,141 @@ def steps_left(log, conf):
     return out
 
 
+MISSING = ("When none of them makes or checks what is needed, make the tool before the work: extend the closest one, or write a new one with a selftest into a folder of the registry, "
+           "run tool_registry.py so that it is listed, then name it and use it.")
+
+
+def registry_text():
+    """(name of the registry file, its text); the text is empty when there is none."""
+    path = os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), tool_registry.settings()["path"])
+    if not os.path.isfile(path):
+        return os.path.basename(path), ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return os.path.basename(path), unicodedata.normalize("NFC", f.read())
+
+
+def named_tools(log, rule):
+    """Names in the "Tools:" lines written for this request."""
+    names, head = [], re.compile(rf"^\W*{re.escape(rule.get('word') or 'Tools')}\W*:[\s*]*(\S.*)$", re.M | re.I)
+    for text in (m.group(1) for e in since(log, 1) if e[0] == "wrote" for m in head.finditer(unicodedata.normalize("NFC", e[1]))):
+        names += re.findall(r"`([^`]+)`", text) or [re.sub(r"\(.*", "", p) for p in re.split(r"[,·]", re.sub(r"\([^)]*\)", "", text))]
+    return [n for n in (re.sub(r"\.\w+$", "", os.path.basename(n.strip(" *`.").split(" ")[0])) for n in names) if n]
+
+
+def searched(log, file):
+    """Was the registry opened or searched since the person's last message?"""
+    return any(e[0] == "tool" and (file in unicodedata.normalize("NFC", json.dumps(e[2], ensure_ascii=False)) or ran([e], "tool_registry.py")) for e in since(log, 1))
+
+
+def result_files(name, data, rule, conf):
+    """The files of a result that a tool call writes, as `rule` names them or else as the other rules do."""
+    return product_files(name, data, rule["files"]) if rule.get("files") else results(name, data, conf).union(*(product_files(name, data, r["files"]) for r in conf.get("skill_steps") or []))
+
+
+def tools_unnamed(name, data, log, conf):
+    """Why this call has to wait until the assistant said which tools it uses for this request, or None."""
+    rule = conf.get("tools_named")
+    if not isinstance(rule, dict):
+        return None
+    made = result_files(name, data, rule, conf)
+    file, listed = registry_text() if made else ("", "")
+    if not listed:
+        return None
+    names = named_tools(log, rule)
+    strange = [n for n in names if not re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", listed)]
+    opened = searched(log, file)
+    if opened and names and not strange:
+        return None
+    word = rule.get("word") or "Tools"
+    why = (f"{', '.join(strange)}: not in {file}. " if strange else f"{file} was not searched for this message, so what the line names is from memory. " if names
+           else f"This is the first file made for this request, and nobody was told which tools it is made with. ")
+    return (f"{', '.join(sorted(made))}: {why}Search {file} by what each step has to produce (python3 \"{KIT}/tools/tool_registry.py\" --find <output>): what decides the content, what makes it, what checks it. "
+            f"Then write to the person \"{word}: `<name>`, `<name>`\" and start with the first. {MISSING}")
+
+
+def tools_reminder(conf):
+    """What comes with every message of the person when the rule is on."""
+    rule = conf.get("tools_named")
+    file, listed = registry_text() if isinstance(rule, dict) else ("", "")
+    word = (rule or {}).get("word") or "Tools"
+    return (f"[planning gate] For this message too: before you work or answer with a judgment of your own, search {file} by what has to come out of each step (python3 \"{KIT}/tools/tool_registry.py\" --find <output>), "
+            f"write \"{word}: `<name>`\" to the person and run it. {MISSING} This holds for criteria, tables and wording in a reply as well as for files. A plain fact or a yes needs none.") if listed else None
+
+
+def unsearched(log, conf):
+    """True when the last turn was work (more than WORK_CALLS tool calls) and the registry was not searched in it."""
+    now, file = since(log, 1), registry_text()[0]
+    return isinstance(conf.get("tools_named"), dict) and bool(registry_text()[1]) and sum(e[0] == "tool" for e in now) > WORK_CALLS and not searched(now, file)
+
+
+def tools_not_run(log, conf):
+    """Tools that were named for this request and neither ran nor were invoked, when something was made."""
+    rule, now = conf.get("tools_named"), since(log, 1)
+    if not isinstance(rule, dict) or not any(e[0] == "tool" and tools_unnamed(e[1], e[2], [("said", "")], conf) for e in now):
+        return []
+    started = {re.sub(r"\.\w+$", "", os.path.basename(w)) for e in now if e[0] == "tool" and e[1] == "Bash" for ws in effects(str(e[2].get("command", "")))[1] for w in ws[:4]}
+    return sorted({n for n in named_tools(log, rule)} - started - skills_used(now))
+
+
+def corrected(log, conf):
+    """The sentence with which the last message corrects something that was made before it in this session, or ""."""
+    import decision_notice          # here and not above: it imports this file
+    rule, now = conf.get("fix_tool_first"), since(log, 1)
+    sentence = decision_notice.correcting(now[0][1], decision_notice.options({}).get("correction")) if isinstance(rule, dict) and now and now[0][0] == "said" else ""
+    before = log[:len(log) - len(now)] if sentence else []
+    return sentence if any(e[0] == "tool" and result_files(e[1], e[2], rule, conf) for e in reversed(before)) else ""
+
+
+def tools_changed(log, rule):
+    """[(where in the log, path)] of the scripts in the folders of the registry that were written, results left out."""
+    root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    folders = [os.path.realpath(f if os.path.isabs(f) else os.path.join(root, f)) for d in tool_registry.folders_of(registry_text()[1])
+               for f in tool_registry.expand([d if d.startswith(("~", "/")) else os.path.join(root, d)])]
+    out = []
+    for i, e in enumerate(log):
+        for p in written(e[1], e[2]) if e[0] == "tool" else ():
+            real = os.path.realpath(p if os.path.isabs(p) else os.path.join(root, p))
+            if os.path.splitext(real)[1] in TOOL_FILES and any(real.startswith(f + os.sep) for f in folders) and not (rule.get("files") and re.search(rule["files"], real)):
+                out.append((i, real))
+    return out
+
+
+def tool_first(name, data, log, conf):
+    """Why this edit of a result has to wait until the tool that let the corrected thing through was changed, or None."""
+    rule = conf.get("fix_tool_first")
+    made = result_files(name, data, rule, conf) if isinstance(rule, dict) else set()
+    sentence = corrected(log, conf) if made and registry_text()[1] else ""
+    if not sentence:
+        return None
+    now, fine, propose = since(log, 1), rule.get("fine") or FINE, rule.get("propose") or PROPOSE
+    line = re.compile(rf"^\W*(?:{re.escape(fine)}|{re.escape(propose)})\W*:\s*\S.{{{REASON_CHARS - 1},}}", re.M | re.I)
+    if any(e[0] == "wrote" and line.search(e[1]) for e in now):
+        return None
+    changed, flag, good = tools_changed(now, rule), re.compile(rule.get("selftest") or SELFTEST), re.compile(rule.get("passed") or SELFTEST_PASSED, re.I)
+    for i, path in changed:
+        runs = {e[3] for e in now[i:] if e[0] == "tool" and e[1] == "Bash" and ("selftest_all" in str(e[2].get("command")) or os.path.basename(path) in str(e[2].get("command")) and flag.search(str(e[2].get("command"))))}
+        if any(e[0] == "result" and e[1] in runs and good.search(e[2]) for e in now[i:]):
+            return None
+    state = f"{', '.join(sorted({os.path.basename(p) for _, p in changed}))} was changed and its selftest has not passed since. " if changed else ""
+    return (f"{', '.join(sorted(made))}: the person corrected what was made: \"{sentence}\". {state}The tool that let it through comes before the result. Say which one made or checked this, "
+            f"add the missed case to its selftest, change it until it catches the case, and run the selftest; then edit. If none was there to catch it, make one. "
+            f"A rule, a skill or a hook changes only after the person agrees: write \"{propose}: `<name>` - <what>\" and ask at the end. When no tool could have caught it: \"{fine}: <reason>\".")
+
+
+def by_hand(log, conf):
+    """Files of a result that one-off scripts wrote in the last turn, when no tool was changed in it."""
+    rule, now, out = conf.get("fix_tool_first"), since(log, 1), set()
+    if not isinstance(rule, dict) or not registry_text()[1] or tools_changed(now, rule):
+        return []
+    for e in now:
+        if e[0] == "tool" and e[1] == "Bash":
+            command = str(e[2].get("command", ""))
+            runs = [w for w in effects(command)[1] if PYTHON.match(os.path.basename(w[0])) or os.path.basename(w[0]) in SHELLS | OTHER_CODE]
+            if runs and ("<<" in command or any(temporary(os.path.expanduser(p)) for w in runs for p in w[1:])):
+                out |= result_files(e[1], e[2], rule, conf)
+    return sorted(out)
+
+
 def reminder(text, log, conf):
     if not conf.get("new_problem") or not text:
         return None
@@ -680,6 +848,13 @@ def coverage(conf, root):
         n = sum(bool(re.search(pattern, f)) for f in files)
         return f"{n} files" + ("" if n else " - NOTHING: this rule never acts here")
     out = [f"{k}: {matched(conf[k])}" if conf.get(k) else f"{k}: off (no plan is asked for)" for k in ("documents", "product_files")]
+    if isinstance(conf.get("tools_named"), dict):
+        own, (file, listed) = conf["tools_named"], registry_text()
+        out.append(f"tools_named: {matched(own['files']) if own.get('files') else 'documents, product files and skill steps'}" + ("" if listed else f" - OFF: {file} does not exist"))
+    if isinstance(conf.get("fix_tool_first"), dict):
+        import decision_notice
+        own = conf["fix_tool_first"]
+        out.append(f"fix_tool_first: {matched(own['files']) if own.get('files') else 'documents, product files and skill steps'}; corrections in English" + (" and as in decisions.correction" if decision_notice.options({}).get("correction") else " only"))
     out += [f"skill_first {r['files']}: {matched(r['files'])}" for r in conf.get("skill_first") or []]
     out += [f"skill_steps {r['files']}: {matched(r['files'])}; before: {', '.join(s['step'] for s in r.get('before') or []) or '-'}; after: {', '.join(s['step'] for s in r.get('after') or []) or '-'}"
             for r in conf.get("skill_steps") or []]
@@ -699,6 +874,9 @@ def refusal(name, data, log, conf):
         if not by_person and not (skill and skill in skills_used(log)):
             return (f"'{listed}' is on this project's ask-first list (it costs money, reaches other people or cannot be undone) and nobody approved it. Tell the person what it will do and ask. Once approved, put APPROVED_BY=\"<their exact words>\" "
                     "in front, or APPROVED_BY=\"skill:<name>\" when a skill invoked in this session prescribes the run.")
+    waits = tool_first(name, data, log, conf) or tools_unnamed(name, data, log, conf)
+    if waits:
+        return waits
     for rule in conf.get("skill_first") or []:
         files, missing = product_files(name, data, rule["files"]), [k for k in rule["skills"] if k not in skills_used(log)]
         if files and missing:
@@ -752,7 +930,12 @@ def decide(event, conf):
     kind = event.get("hook_event_name", "")
     if kind == "UserPromptSubmit":
         text = person_text({"type": "user", "message": {"content": event.get("prompt", "")}})
-        note = reminder(text, events(event["transcript_path"], conf) + [("said", text)], conf)
+        log = events(event["transcript_path"], conf)
+        log = log if log and log[-1] == ("said", text) else log + [("said", text)]
+        sentence = corrected(log, conf) if text else ""
+        first = (f"[planning gate] This sounds like a correction of something made here: \"{sentence}\". Before you touch the result, find the tool that let it through, add this case to its selftest and "
+                 "change it until it catches the case. If this corrects nothing, ignore this." if sentence else None)
+        note = "\n\n".join(n for n in (reminder(text, log, conf), first, tools_reminder(conf) if text else None) if n)
         return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": note}} if note else None
     if kind == "Stop":
         log = events(event["transcript_path"], conf)
@@ -763,6 +946,14 @@ def decide(event, conf):
         if left:
             notes.append("The last turn edited files that " + ", ".join(sorted({r["skill"] for r, _ in left})) + " covers, and a step is missing since the last edit: "
                          + "; ".join(describe_step(s) for _, s in left) + ". Do it and fix what it finds, or tell the person why not in a line " + line % left[0][1]["step"] + ".")
+        if unsearched(log, conf):
+            notes.append(f"The last turn was work and {registry_text()[0]} was not searched in it. Before going on, search it for what that turn made, and say which existing tool would have done or checked it.")
+        idle = tools_not_run(log, conf)
+        if idle:
+            notes.append(f"You told the person that you use {', '.join(idle)}, and it did not run in the last turn. Run it now, or tell the person that it was not used and why.")
+        hand = by_hand(log, conf)
+        if hand:
+            notes.append(f"A one-off script wrote {', '.join(hand)} in the last turn, so a tool was missing something. Put that step into the closest tool before you do it again, or make it one.")
         count = unverified(log, conf) if conf.get("verify_on_stop") and (conf.get("documents") or conf.get("product_files")) else 0
         if count:
             notes.append(f"{count} file{'s were' if count > 1 else ' was'} written and not compared with what was agreed. Run {BUILD_PLAN} <plan.json> --verify, then report "
@@ -832,6 +1023,25 @@ def selftest():
         os.makedirs(os.path.dirname(old))
         open(old, "w").close()
         os.environ["CLAUDE_PROJECT_DIR"] = d
+        scratch = tempfile.mkdtemp()
+        for file, text in (("t.py", "open('/app/C.swift', 'w').write('x')"), ("run.py", "import sys\nprint(open('/app/C.swift').read())")):
+            with open(os.path.join(scratch, file), "w") as f:
+                f.write(text)
+        with open(os.path.join(d, "TOOLS.md"), "w") as f:
+            f.write("Folders: `kit`\n\n| count | script |\n| press | script |\n")
+
+        def named(*log):
+            with_rule = {**conf, "tools_named": {}}
+            return bool(tools_unnamed("Edit", {"file_path": "/app/C.swift"}, list(log), with_rule)), tools_not_run(list(log), with_rule)
+        os.makedirs(os.path.join(d, "kit"))
+        fixing, edited = {**conf, "fix_tool_first": {}}, ("tool", "Edit", {"file_path": os.path.join(d, "kit", "count.py")}, "7")
+
+        def tested(result):
+            return ("tool", "Bash", {"command": "python3 kit/count.py --selftest"}, "8"), ("result", "8", result)
+
+        def fix(message, *log):
+            return bool(tool_first("Edit", {"file_path": "/app/A.swift"}, [("said", "build"), *swift, ("said", message), *log], fixing))
+        first_fix = bool(tool_first("Edit", {"file_path": "/app/A.swift"}, [("said", "that's wrong")], fixing))
         cases = [
             ("third product file without a plan", tool("Edit", third, said("build"), a, b), True),
             ("same file again", tool("Edit", {"file_path": "/app/B.swift"}, said("build"), a, b), False),
@@ -897,6 +1107,34 @@ def selftest():
             ("commit after an edit a check does not look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"\.sql$", "run": "decision_check.py"}]}) is None, True),
             ("commit after an edit it does look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"A\.swift$", "run": "decision_check.py"}]}) is None, False),
             ("a drawing by hand, by the script, with a reason, and no drawing", [bool(refusal("mcp__visualize__show_widget", {"widget_code": c}, [], drawn)) for c in ("<svg><g/></svg>", "<svg><!-- made by draw.py --></svg>", "<svg><!-- by hand: a face --></svg>", "<p>x</p>")], [True, False, False, False]),
+            ("a file made before the tools were named", named(("said", "make it"))[0], True),
+            ("the same with a tool of the registry", named(("said", "make it"), ("tool", "Bash", {"command": "python3 tool_registry.py --find x"}, "0"), ("wrote", "Found it.\n**Tools:** `count.py`(numbers), `press`"))[0], False),
+            ("a tool of the registry named from memory", named(("said", "make it"), ("wrote", "Tools: `press`"))[0], True),
+            ("a search for the message before this one", named(("said", "make it"), ("tool", "Bash", {"command": "python3 tool_registry.py --find x"}, "0"), ("wrote", "Tools: `press`"), ("said", "again"), ("wrote", "Tools: `press`"))[0], True),
+            ("the reminder with every message", [bool(tools_reminder({"tools_named": {}})), tools_reminder({})], [True, None]),
+            ("a turn of work without a search", [unsearched([("said", "x"), *[("tool", "Bash", {"command": c}, "1") for c in w]], {"tools_named": {}}) for w in (["ls"] * 5, ["ls"], ["ls"] * 5 + ["python3 tool_registry.py --find x"])], [True, False, False]),
+            ("a name that is not in the registry", named(("said", "make it"), ("tool", "Bash", {"command": "python3 tool_registry.py --find x"}, "0"), ("wrote", "Tools: `magic.py`"))[0], True),
+            ("tools named for the request before this one", named(("said", "make it"), ("wrote", "Tools: `press`"), ("said", "again"))[0], True),
+            ("no tool, with a reason", named(("said", "make it"), ("tool", "Bash", {"command": "python3 tool_registry.py --find x"}, "0"), ("wrote", "Tools: none - it is one word"))[0], True),
+            ("a named tool that did not run", named(("said", "make it"), ("wrote", "Tools: `count`, `press`"), ("tool", "Bash", {"command": "node tools/press.mjs a"}, "1"), ("tool", "Edit", {"file_path": "/app/C.swift"}, "2"))[1], ["count"]),
+            ("nothing made, so nothing to run", named(("said", "why"), ("wrote", "Tools: `count`"))[1], []),
+            ("a correction of a result", fix("no, that's wrong"), True),
+            ("the first message about something else", fix("make the button blue"), False),
+            ("a correction when nothing was made here", first_fix, False),
+            ("the tool was changed and not tested", fix("that's wrong", edited), True),
+            ("the tool was changed and its selftest passed", fix("that's wrong", edited, *tested("selftest: pass")), False),
+            ("the selftest failed", fix("that's wrong", edited, *tested("selftest: 1 failed")), True),
+            ("the selftest ran before the change", fix("that's wrong", *tested("selftest: pass"), edited), True),
+            ("no tool could have caught it", fix("that's wrong", ("wrote", "**Not the tool:** you changed your mind about the color")), False),
+            ("a line without a reason", fix("that's wrong", ("wrote", "Not the tool: no")), True),
+            ("a rule the person has to agree to", fix("that's wrong", ("wrote", "Tool to change: `screens` - a rule about one color")), False),
+            ("the reason was given for the message before", fix("that's wrong", ("wrote", "Not the tool: you changed your mind"), ("said", "that's still wrong")), True),
+            ("written by a one-off script", [by_hand([("said", "go"), ("tool", "Bash", {"command": c}, "1"), *more], fixing) for c, more in (
+                (f"python3 {scratch}/t.py", ()), (f"python3 {scratch}/t.py", (edited,)), ("cp a.swift /app/C.swift", ()), ("python3 - <<'E'\nopen('/app/C.swift','w')\nE", ()))],
+             [["/app/C.swift"], [], [], ["/app/C.swift"]]),
+            ("a scratch script on disk that writes a product file", bash(f"cd {scratch} && python3 t.py", said("build"), a, b), True),
+            ("the same given to a runner", bash(f"python3 {scratch}/run.py {scratch}/t.py", said("build"), a, b), True),
+            ("a scratch script that only reads one", bash(f"python3 {scratch}/run.py", said("build"), a, b), False),
             ("commit words inside a new script", bash("cat > t.py <<'E'\nx = 'git commit -m x'\nE", said("go"), a), False),
             ("commit after writing a file", bash("cat > t.py <<'E'\nx = 1\nE\ngit commit -m x", said("go"), a), True),
             ("paid run without approval", bash("python3 reader.py", said("do it")), True),
