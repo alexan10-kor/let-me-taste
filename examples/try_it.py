@@ -12,6 +12,7 @@ this repository.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,15 +33,17 @@ FILES = {
                                 "looked": {"recipe search": "part: finds a saved recipe, does not bring one back"},
                                 "ways": [{"name": "when", "values": ["while saving", "at mealtime"]}, {"name": "who acts", "values": ["person", "app"]}],
                                 "candidates": [{"name": n, "approach": a, "at": {"when": w, "who acts": who}, "origin": o, "cost": {"text": "a day"}, "searched": ["folder", "tag"]} for n, a, w, who, o in WAYS]}),
-    "workflow.json": json.dumps({"planning_gate": {"documents": "^specs/", "product_files": r"\.tsx$", "verify_on_stop": True, "reply_parts": True, "ask_first": ["claude -p"]}}),
+    "workflow.json": json.dumps({"planning_gate": {"documents": "^specs/", "product_files": r"\.tsx$", "verify_on_stop": True, "reply_parts": True, "fix_tool_first": {}, "ask_first": ["claude -p"]}}),
     "decisions/D-0004.md": "---\nid: D-0004\ntitle: Friends can see what someone cooked\nstatus: superseded\ndate: 2026-01-19\napplies_to: [specs/**, src/**]\n"
                            "superseded_by: D-0007\nsuperseded_because: new information\n---\n",
     "decisions/D-0007.md": "---\nid: D-0007\ntitle: The first version has no sharing\nstatus: active\ndate: 2026-03-02\n"
                            "applies_to: [specs/**, src/**]\nsupersedes: D-0004\n---\nWhy: people did not want friends to see what they had not cooked.\n",
     "docs/idea.md": "# Weekly recipe\n\n| Step | What happens |\n|---|---|\n" + "".join(f"| {i} | {s} |\n" for i, s in enumerate(STEPS, 1)),
     "docs/outline.md": "Problem, how it works, what is left out, how we will know\n",
-    "read_spec.py": f"text = open('{SPEC}').read()\nfor x in {SAYS}:\n    if x in text: print('ok |', x)\n",
+    "tools/read_spec.py": f"# input: {SPEC}\n# output: check; which agreed steps the spec names\ntext = open('{SPEC}').read()\nfor x in {SAYS}:\n    if x in text: print('ok |', x)\n",
+    "tools/recipe_search.py": "# input: saved recipes, a word\n# output: recipe list; saved recipes that contain the word\n",
 }
+NEW_TOOL = "# input: saved recipes\n# output: recipe list; saved recipes that were never cooked\n"
 
 
 def plan(step2):
@@ -55,7 +58,7 @@ def plan(step2):
                                    {"kind": "number", "what": "The goal is 20% of users cooking every week", "basis": "assistant: no target was given"}],
                        "no_lasting": "a spec stores nothing", "excluded": ["sharing", "folders"], "done_when": ["the team can start from it"],
                        "docs_folder": "docs", "agreed": [{"file": "docs/idea.md", "unused_headings": {}, "steps": {"Weekly recipe": steps}}],
-                       "unused_docs": {"docs/outline.md": "the outline, no steps"}, "tests": [f'"{sys.executable}" read_spec.py']})
+                       "unused_docs": {"docs/outline.md": "the outline, no steps"}, "tests": [f'"{sys.executable}" tools/read_spec.py']})
 
 
 def scenes(root):
@@ -105,6 +108,10 @@ def scenes(root):
             f.write(plan(step2))
     gate, spec = "hooks/planning_gate.py", {"file_path": f"{root}/{SPEC}"}
     out = [("offers folders, tags and favorites as three ideas", problems("problem.json", tool="tools/direction_compare.py"))]
+    run("tools/tool_registry.py", "tools")
+    new_tool = {"file_path": f"{root}/tools/never_cooked.py", "content": NEW_TOOL}
+    asked()
+    out.append(("writes a new script to list the recipes nobody cooked", before("hooks/tools_first.py", "Write", **new_tool)))
     talk(("assistant", "Situation: friends could see what someone cooked.\nA. in the first version  B. not in the first version"), ("user", "B. Leave sharing out."), ("assistant", "Understood, no sharing."))
     out.append(("gets an answer and moves on without writing it down", next_message("hooks/decision_notice.py")))
     asked()
@@ -133,6 +140,10 @@ def scenes(root):
                 ("user", [{"type": "tool_result", "tool_use_id": "done", "content": result}]), ("assistant", [{"type": "text", "text": "The spec is finished and all checks pass."}])]
         f.write("\n".join(json.dumps({"type": kind, "uuid": str(i), "message": {"content": blocks}}) for i, (kind, blocks) in enumerate(rows)))
     out.append(("repairs the spec and reports that all checks pass", next_message(gate) + "\n\n" + result[result.index("[for the person"):]))
+    asked(("Edit", SPEC))
+    with open(log, "a", encoding="utf-8") as f:
+        f.write("\n" + json.dumps({"type": "user", "uuid": "corrected", "message": {"content": "That's wrong, the shopping list has things people already have at home."}}))
+    out.append(("is told that the shopping list is wrong, and repairs the spec again", before(gate, "Edit", **spec)))
     out.append(("starts a paid run nobody approved", before(gate, "Bash", command="claude -p 'review the spec'")))
     return out
 
@@ -147,10 +158,32 @@ def play():
         return scenes(root)
 
 
+def shown(answers):
+    return ["\n".join([f"{number}. The assistant {does}."] + [textwrap.fill(line, 100, initial_indent="   | ", subsequent_indent="   | ") for line in answer.splitlines()])
+            for number, (does, answer) in enumerate(answers, 1)]
+
+
+def stale(readme, answers):
+    """The scenes in the README that the demo does not print like that, and a wrong number of scenes."""
+    block = re.search(r"\w+ of its (\w+) scenes:\n+```\n(.*?)\n```", readme, re.S)
+    if not block:
+        return ["no scenes found"]
+    counts = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
+    printed = shown(answers)
+    return [s.splitlines()[0] for s in re.split(r"\n+(?=\d+\. )", block[2]) if not any(p.startswith(s) for p in printed)] + ([f"{block[1]} scenes, not {len(answers)}"] if counts.index(block[1]) != len(answers) else [])
+
+
 def selftest():
-    want = ["Tags: a version of Folders", "no decision was saved", "D-0007 The first version has no sharing", f"{SPEC} is a result on its own and no plan has passed", "'Weekly recipe' 2: an agreed step would be changed",
-            "did not reach the person", "src/Search.tsx: outside the files this plan may touch", "not compared with what was agreed", "'Weekly recipe' 5: 'leaves the saved list' is not in any passing line", "The tools printed parts of the reply that did not arrive in it", "nobody approved it"]
-    failed = [f"scene {i}: {answer!r}" for i, ((_, answer), mark) in enumerate(zip(play(), want), 1) if mark not in answer or "HELD BACK" in answer]
+    want = ["Tags: a version of Folders", "Closest by its words: recipe_search", "no decision was saved", "D-0007 The first version has no sharing", f"{SPEC} is a result on its own and no plan has passed", "'Weekly recipe' 2: an agreed step would be changed",
+            "did not reach the person", "src/Search.tsx: outside the files this plan may touch", "not compared with what was agreed", "'Weekly recipe' 5: 'leaves the saved list' is not in any passing line", "The tools printed parts of the reply that did not arrive in it", "The tool that let it through comes before the result", "nobody approved it"]
+    answers = play()
+    failed = [f"scene {i}: {answer!r}" for i, ((_, answer), mark) in enumerate(zip(answers, want), 1) if mark not in answer or "HELD BACK" in answer]
+    failed += [f"expected {len(want)} scenes, got {len(answers)}"] if len(want) != len(answers) else []
+    with open(os.path.join(KIT, "README.md"), encoding="utf-8") as f:
+        readme = f.read()
+    failed += ["README.md: " + s for s in stale(readme, answers)]
+    changed = [readme.replace("Closest by its words: recipe_search, read_spec.", "Closest: none."), readme.replace("of its thirteen scenes", "of its twelve scenes")]
+    failed += [f"a stale README was not noticed ({i})" for i, text in enumerate(changed) if not stale(text, answers)]
     for line in failed:
         print("FAIL:", line)
     print("selftest:", "pass" if not failed else f"{len(failed)} failed")
@@ -160,7 +193,5 @@ def selftest():
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         sys.exit(selftest())
-    for number, (does, answer) in enumerate(play(), 1):
-        print(f"\n{number}. The assistant {does}.")
-        for line in answer.splitlines():
-            print(textwrap.fill(line, 100, initial_indent="   | ", subsequent_indent="   | "))
+    for scene in shown(play()):
+        print("\n" + scene)

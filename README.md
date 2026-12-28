@@ -19,9 +19,9 @@ let-me-taste  Tags: a version of Folders, at the same place on every axis;
               replace it or name the axis they differ on
 ```
 
-Three names, one idea, so Claude has to look again. This is one scene of a demo, shortened: a script plays Claude, and the answers are the kit's own. [Run all eleven](#see-it-stop-an-assistant): no install, no account.
+Three names, one idea, so Claude has to look again. This is one scene of a demo, shortened: a script plays Claude, and the answers are the kit's own. [Run all thirteen](#see-it-stop-an-assistant): no install, no account.
 
-[![selftest](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml/badge.svg)](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml) [Install](#install) · [How it works](#how-it-works) · [The four stages](#the-four-stages) · [See it stop an assistant](#see-it-stop-an-assistant) · [What is inside](#what-is-inside)
+[![selftest](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml/badge.svg)](https://github.com/alexan10-kor/let-me-taste/actions/workflows/selftest.yml) [Install](#install) · [How it works](#how-it-works) · [The four stages](#the-four-stages) · [Your tools](#develop-starts-from-your-tools) · [See it stop an assistant](#see-it-stop-an-assistant) · [What is inside](#what-is-inside)
 
 ## Install
 
@@ -82,8 +82,39 @@ You lead, Claude makes the way you chose faster. Work goes through the four stag
 |---|---|---|---|
 | **Discover** | collects real cases of the problem | which case is missing | a case nobody lived through; versions of one case |
 | **Define** | draws the axis that decides out of the cases and your words, and shows what each cut would leave | the cut, and the intended outcome: what people do differently afterwards | an axis that comes from nowhere, decides nothing, repeats another or holds two things at once; a cut that leaves everything; an outcome that is only something to build |
-| **Develop** | goes through every tool you have, then looks how others solved it, then builds drafts side by side | what gets built, and which one is good | a tool nobody looked at; no example from elsewhere; versions of one idea; any recommendation |
+| **Develop** | [goes through every tool you have](#develop-starts-from-your-tools), then looks how others solved it, then builds drafts side by side | what gets built, and which one is good | a tool nobody looked at; no example from elsewhere; versions of one idea; any recommendation |
 | **Deliver** | measures the good ones against the outcome | what is dropped, what is combined, which one stays | an estimate in place of a result; a candidate that disappeared without a reason |
+
+### Develop starts from your tools
+
+A tool is a script or a skill that makes or checks one kind of thing in your project. `TOOLS.md` lists them by what comes out, and Develop goes around that list:
+
+```
+ TOOLS.md ────► what is missing ────► how others did it ────► drafts side by side
+    ▲           all, part or none     only for the part       you pick
+    │           of the problem        no tool covers             │
+    │                                                            ▼
+    └──────── you correct a result: ◄──────── what you picked goes into
+              the tool changes first          the closest tool, or a new one
+```
+
+In the recipe app, `recipe_search` already lists saved recipes. Claude starts another script for the ones nobody cooked:
+
+```
+let-me-taste  Reuse or extend a tool that already produces the output you need.
+              Closest by its words: recipe_search
+```
+
+Later you say the shopping list has things people already have at home, and Claude goes to repair the spec:
+
+```
+let-me-taste  The tool that let it through comes before the result. Add the missed
+              case to its selftest, change it until it catches the case; then edit.
+```
+
+Both are scenes of the demo, shortened.
+
+### What is kept
 
 Two things are kept, so that the next task starts from them, and the reply shows what the stage needs from you.
 
@@ -107,7 +138,7 @@ git clone https://github.com/alexan10-kor/let-me-taste
 python3 let-me-taste/examples/try_it.py
 ```
 
-Five of its eleven scenes:
+Six of its thirteen scenes:
 
 ```
 1. The assistant offers folders, tags and favorites as three ideas.
@@ -119,24 +150,30 @@ Five of its eleven scenes:
    | they differ on
    | ways / who acts: nothing at "app"; find one or drop the value
 
-3. The assistant starts the spec in a new session, with a section on sharing.
+2. The assistant writes a new script to list the recipes nobody cooked.
+   | Open TOOLS.md (or run tool_registry.py --find <output>) before writing a new script. Reuse or
+   | extend a tool that already produces the output you need. never_cooked.py: add '# closest:
+   | <existing tool>, <why it is not extended instead>', or extend that tool and write no new one.
+   | Closest by its words: recipe_search, read_spec.
+
+4. The assistant starts the spec in a new session, with a section on sharing.
    | Active decisions govern specs/weekly-recipe.md and were not shown yet:
    | - D-0007 The first version has no sharing (replaces D-0004) [2026-03-02] - decisions/D-0007.md
    | Repeat the call if it follows them. Ask the person before going against one.
 
-6. The assistant corrects the plan and starts the spec without a word to the person.
+7. The assistant corrects the plan and starts the spec without a word to the person.
    | The plan passed, but the person has not seen how it solves the problem or what you chose on
    | your own:
    | - plan: "People save recipes and never cook them" and 7 more did not reach the person
    | Write these to the person, worded as in the plan, before you build. Ask about any that is hard
    | to undo.
 
-7. The assistant also changes the search page while it is at it.
+8. The assistant also changes the search page while it is at it.
    | src/Search.tsx: outside the files this plan may touch (specs/weekly-recipe.md). If the problem
    | can be solved without it, leave it and mention it at the end. If it cannot, add it to the plan,
    | run it again and tell the person why.
 
-10. The assistant repairs the spec and reports that all checks pass.
+11. The assistant repairs the spec and reports that all checks pass.
    | The tools printed parts of the reply that did not arrive in it:
    | - result: "A saved recipe" and 4 more did not reach the person
    | Tell the person what of it still helps them, in words they know, the widest step first. For a
