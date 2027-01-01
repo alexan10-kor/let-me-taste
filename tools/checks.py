@@ -205,20 +205,68 @@ def served(path):
             server.shutdown()
 
 
+RUNNING, STARTING, STOPPED = set(), threading.RLock(), threading.Event()          # the commands that run now, one start at a time, nothing starts any more
+
+
+def end_all(pid):
+    """End a command and all it started, also what runs in a group of its own, as a server does. Each is held still first, so that
+    none starts another while they are looked up. Out of reach: one in a group of its own whose starter has ended already."""
+    found, new = set(), {pid}
+    while new:
+        for p in new:
+            with contextlib.suppress(OSError):
+                os.kill(p, signal.SIGSTOP)
+        found |= new
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.split(b"\n")
+        rows = [tuple(map(int, line.split())) for line in listed if line.strip()]
+        new = {p for p, parent, group in rows if parent in found or group == pid} - found
+    for p in found:
+        with contextlib.suppress(OSError):
+            os.kill(p, signal.SIGKILL)
+
+
+@contextlib.contextmanager
+def ending_with_us():
+    """While checks run, a signal that ends this program ends first what they started. A signal somebody set aside stays as it is."""
+    def stop(number, _):
+        with STARTING:
+            STOPPED.set()
+        for pid in list(RUNNING):
+            end_all(pid)
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+    here = threading.current_thread() is threading.main_thread()
+    old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)} if here else {}
+    old = {s: how for s, how in old.items() if how in (signal.SIG_DFL, signal.default_int_handler)}
+    for s in old:
+        signal.signal(s, stop)
+    try:
+        yield
+    finally:
+        for s, how in old.items():
+            signal.signal(s, how)
+
+
 def call(command, seconds):
     """(did it end well, what it printed). What it started ends with it when it takes too long."""
-    try:
-        p = subprocess.Popen(command, cwd=root(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    except OSError as e:
-        return False, f"could not run: {e}"
+    late = f"it did not end in {max(seconds, 0):.0f} seconds"
+    with STARTING:
+        if STOPPED.is_set():
+            return False, late
+        try:
+            p = subprocess.Popen(command, cwd=root(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            return False, f"could not run: {e}"
+        RUNNING.add(p.pid)
     try:
         out, _ = p.communicate(timeout=max(seconds, 0))
         return p.returncode == 0, out.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(p.pid, signal.SIGKILL)
+        end_all(p.pid)
         p.communicate()
-        return False, f"it did not end in {max(seconds, 0):.0f} seconds"
+        return False, late
+    finally:
+        RUNNING.discard(p.pid)
 
 
 LATE = re.compile(r"^it did not end in \d+ seconds$", re.M)
@@ -260,7 +308,7 @@ def run_one(path, f, before, conf, pool, until, shared):
 def run(paths, conf, within=float("inf")):
     """Run what waits. [(file, feature, row)]. What is not done `within` so many seconds did not pass."""
     wait, until = waiting(paths, conf), time.time() + within
-    with concurrent.futures.ThreadPoolExecutor(conf.get("at_once", AT_ONCE)) as pool:
+    with ending_with_us(), concurrent.futures.ThreadPoolExecutor(conf.get("at_once", AT_ONCE)) as pool:
         held, shared = [state(p, f) for p, f in wait], {}
         rows = [r() for r in [run_one(p, f, s, conf, pool, until, shared) for (p, f), s in zip(wait, held)]]
     kept = record(conf)
@@ -475,10 +523,19 @@ def selftest():
             out += [("a check of the whole project runs once for all files", (len(both), len(content(os.path.join(d, "whole.txt")))), (2, 1)),
                     ("both ends of a long answer are kept", [s.startswith("xxx") and s.endswith("the end") and len(s) < 1600 for s in both], [True, True])]
             os.remove(os.path.join(d, "letters", "b.txt"))
-            put("tools/late.py", says(name="late", run="python3 {tool} {file} " + os.path.join(d, "child")) + "import subprocess, sys, time\nsubprocess.Popen(['sh', '-c', 'sleep 2; touch ' + sys.argv[1]])\ntime.sleep(9)\n")
+            child = os.path.join(d, "child")          # written by what the check started: one in its group of programs, one in a group apart, as a server is
+            put("tools/late.py", says(name="late", run="python3 {tool} {file} " + child) + "import subprocess, sys, time\nfor apart in (False, True):\n"
+                "    subprocess.Popen(['sh', '-c', 'sleep 3; touch ' + sys.argv[2] + str(apart)], start_new_session=apart)\nopen(sys.argv[2] + 'started', 'w')\ntime.sleep(9)\n")
             slow = [r["said"] for _, _, r in run([a], settings(), 1)]
-            time.sleep(2)
-            out += [("a check that takes too long did not pass, and nothing of it goes on", (slow, ask("--waiting", a)[0], os.path.exists(os.path.join(d, "child"))), (["it did not end in 1 seconds"], 1, False))]
+            os.remove(child + "started")
+            stopped, until = subprocess.Popen([sys.executable, os.path.abspath(__file__), a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), time.time() + 20
+            while not os.path.exists(child + "started") and time.time() < until:
+                time.sleep(0.05)
+            stopped.terminate()
+            code = stopped.wait(20)
+            time.sleep(3.5)
+            out += [("a check that takes too long did not pass", (slow, ask("--waiting", a)[0]), (["it did not end in 1 seconds"], 1)),
+                    ("nothing that a check started goes on, neither when it takes too long nor when it is stopped", (code, glob.glob(child + "*e")), (-signal.SIGTERM, []))]
             put("tools/late.py", says(name="late") + "import os, sys, time\ntime.sleep(3 if os.path.exists('slow') else 0)\nsys.exit('the real fault')\n")
             first = [r["said"] for _, _, r in run([a], settings())]
             put("slow", "")

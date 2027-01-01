@@ -139,7 +139,7 @@ let-me-taste  Not handed over. These checks take the files as they are now, ran 
 
 - What a check said is kept together with what the file held. When the file changes, the check runs again.
 - Only you can do without a check, in your own words (`checks.py --leave`).
-- A check that does not end in time stops the commit too, and so does an error in the hook itself. Run slow ones beforehand with `checks.py <file>`.
+- A check that does not end in time stops the commit too, and so does an error in the hook itself. A server or browser the check started is ended with it. Run slow ones beforehand with `checks.py <file>`.
 - `"problem": true` also holds back edits of a result until you settled which problem the session works on. `"ties"` shows Claude the decisions that belong to a file when it first changes it.
 - A pass says that the check found nothing. It does not say that the result is good.
 
