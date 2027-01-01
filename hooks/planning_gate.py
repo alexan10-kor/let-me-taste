@@ -134,6 +134,7 @@ TOOL_FILES = {".py", ".sh", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".swift"
 OTHER_WRITE = re.compile(r"writeFile|appendFile|createWriteStream|File\.write|open\([^)]*['\"][wa>]")
 WRITES_WITH = {"yq": "-i", "clang-format": "-i", "gofmt": "-w", "goimports": "-w", "shfmt": "-w"}      # short flags that mean "write the file"
 LONG_WRITES = {"--write", "--in-place", "--inplace", "--fix"}
+NAMES = re.compile(r"[^\s'\"=:(),\[\]]+\.\w+")
 UNKNOWN = "\0"           # stands for a part of a path that the command's text does not give
 
 
@@ -319,8 +320,8 @@ def split_shell(text):
     return out
 
 
-def python_effects(source):
-    """(files a Python text writes, commands it starts). An unknown part of a path is UNKNOWN."""
+def python_effects(source, argv=()):
+    """(files a Python text writes, commands it starts). `argv` is what the command gives it. An unknown part of a path is UNKNOWN."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
@@ -332,6 +333,8 @@ def python_effects(source):
             return {str(n.value)}
         if isinstance(n, ast.Name):
             return known.get(n.id) or {UNKNOWN}
+        if isinstance(n, ast.Subscript) and given(n.value) and isinstance(index(n), ast.Constant) and isinstance(index(n).value, int) and index(n).value < len(argv):
+            return {argv[index(n).value]}
         if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Div)):
             return join([value(n.left), value(n.right)], "/" if isinstance(n.op, ast.Div) else "")
         if isinstance(n, ast.JoinedStr):
@@ -349,6 +352,18 @@ def python_effects(source):
             if name == "with_name" and n.args:
                 return {os.path.join(os.path.dirname(a), b) for a in value(n.func.value) for b in value(n.args[0])}
         return {UNKNOWN}
+
+    def given(n):
+        return isinstance(n, ast.Attribute) and n.attr == "argv" and getattr(n.value, "id", "") == "sys"
+
+    def index(n):
+        return n.slice.value if type(n.slice).__name__ == "Index" else n.slice        # Python 3.8 wraps it
+
+    def each(n):
+        """What a loop goes through, as far as the text says it."""
+        if isinstance(n, ast.Subscript) and given(n.value) and isinstance(n.slice, ast.Slice) and isinstance(n.slice.lower, ast.Constant) and n.slice.upper is None:
+            return [ast.Constant(a) for a in argv[n.slice.lower.value:]]
+        return n.elts if isinstance(n, (ast.List, ast.Tuple)) else []
 
     def join(parts, sep):
         out = {""}
@@ -376,8 +391,7 @@ def python_effects(source):
                 if value(n.context_expr) != {UNKNOWN}:
                     bind(n.optional_vars, n.context_expr)
             elif isinstance(n, (ast.For, ast.comprehension)):
-                items = n.iter.elts if isinstance(n.iter, (ast.List, ast.Tuple)) else []
-                for item in items:
+                for item in each(n.iter):
                     bind(n.target, item)
             elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in functions:
                 for name, a in zip(functions[n.func.id], n.args):
@@ -403,10 +417,15 @@ def python_effects(source):
     return writes, starts
 
 
-@functools.lru_cache(maxsize=None)
 def effects(command):
     """(files a shell command writes, programs it starts as word lists). An unknown target is a path that ends in UNKNOWN."""
-    bodies, env, writes, starts, made = [], {}, set(), [], {}      # made: scripts this command writes, which it may also run
+    return read_command(command)[:2]
+
+
+@functools.lru_cache(maxsize=None)
+def read_command(command):
+    """What `effects` says, and every file name in the command that it may write when a target is unknown."""
+    bodies, env, writes, starts, made, names, ran = [], {}, set(), [], {}, set(), set()      # made: scripts this command writes, which it may also run
 
     def cut(m):
         bodies.append(m.group(4))
@@ -426,6 +445,13 @@ def effects(command):
             for part in inner:
                 walk(part, folder)
             add(*map(fill, redirected))
+            runs = next((i for i, w in enumerate(words) if PYTHON.match(os.path.basename(w)) or os.path.basename(w) in SHELLS | OTHER_CODE), len(words))
+            runs = next((i for i, w in enumerate(words) if i > runs and (w == "-" or not w.startswith("-"))), None)       # the program itself is read, not written
+            if runs is not None:
+                ran.add(os.path.basename(fill(words[runs])))
+            for p in NAMES.findall("\n".join([fill(w) for i, w in enumerate([*words, *redirected]) if i != runs or re.search(r"\s", w)] + [bodies[int(m.group(1))] for m in map(MARK.match, words) if m])):
+                p = os.path.expanduser(p)
+                names.add(p if os.path.isabs(p) or p.startswith(UNKNOWN) else os.path.join(folder, p))
             while words:
                 m = re.match(r"(\w+)=(.*)", words[0], re.S)
                 if m:
@@ -455,10 +481,10 @@ def effects(command):
                 continue
             name, plain = os.path.basename(words[0]), [w for w in words[1:] if not w.startswith("-")]
             starts.append(words)
-            inline = [words[i + 1] for i, w in enumerate(words[:-1]) if re.fullmatch(r"-\w*[ce]", w)][:1]
+            inline = [(words[i + 1], ["-c", *words[i + 2:]]) for i, w in enumerate(words[:-1]) if re.fullmatch(r"-\w*[ce]", w)][:1]      # (text, what it is given)
             if (PYTHON.match(name) or name in SHELLS) and plain and not inline:
-                inline = [made[p] for p in [os.path.join(folder, os.path.expanduser(plain[0]))] if p in made]
-                inline = inline or [t for w in plain for t in scratch_script(os.path.join(folder, os.path.expanduser(w)))]      # a runner may be given the script
+                inline = [(made[p], words[words.index(plain[0]):]) for p in [os.path.join(folder, os.path.expanduser(plain[0]))] if p in made]
+                inline = inline or [(t, words[words.index(w):]) for w in plain for t in scratch_script(os.path.join(folder, os.path.expanduser(w)))]      # a runner may be given the script
             if name == "cd":
                 folder = os.path.join(folder, os.path.expanduser(plain[0])) if plain else os.path.expanduser("~")
             elif name in ("cp", "mv", "install", "rsync") and len(plain) > 1:
@@ -478,17 +504,19 @@ def effects(command):
                 named = re.findall(r"^\+\+\+ (?:b/)?(\S+)", "\n".join(data), re.M)
                 add(*(named or [UNKNOWN]))
             elif name in SHELLS:
-                for part in data + inline:
+                for part in data + [t for t, _ in inline]:
                     walk(part, folder)
             elif PYTHON.match(name):
-                for part in (data if not plain or "-" in words[1:2] else []) + inline:
-                    files, commands = python_effects(part)
+                for part, argv in [(t, words[1:] or ["-"]) for t in data if not plain or "-" in words[1:2]] + inline:
+                    files, commands = python_effects(part, argv)
                     add(*files)
                     starts.extend(commands)
-            elif name in OTHER_CODE and any(OTHER_WRITE.search(part) for part in data + inline):
+            elif name in OTHER_CODE and any(OTHER_WRITE.search(part) for part in data + [t for t, _ in inline]):
                 add(UNKNOWN)
     walk(HEREDOC.sub(cut, command), "")
-    return frozenset(writes), tuple(tuple(w) for w in starts)
+    seen = {os.path.basename(p) for p in names} | ran
+    names |= {p for p in NAMES.findall(command) if os.path.basename(re.sub(r"\\(.)", r"\1", p)) not in seen}        # what the walk did not come across
+    return frozenset(writes), tuple(tuple(w) for w in starts), frozenset(names)
 
 
 def scratch_script(path):
@@ -544,7 +572,7 @@ def product_files(name, data, pattern):
     """The files matching `pattern` that a tool call writes, by their path in the project (four modules may each have a main.tf)."""
     paths = {p for p in written(name, data) if not temporary(p)}
     if any(p.endswith(UNKNOWN) for p in paths):
-        paths |= set(re.findall(r"[^\s'\"=:(),\[\]]+\.\w+", str(data.get("command", ""))))
+        paths |= {p.replace(UNKNOWN, "$?") for p in read_command(str(data.get("command", "")))[2] if not temporary(p)}
     root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     real = {os.path.realpath(os.path.join(root, p)) for p in paths if not p.endswith(UNKNOWN)}
     names = {unicodedata.normalize("NFC", os.path.relpath(r, root) if r.startswith(root + os.sep) else r) for r in real}      # macOS may spell a Korean name in pieces
@@ -1589,6 +1617,11 @@ def selftest():
             ("commit without product edits", bash("git commit -m x", said("go")), False),
             ("commit after an edit a check does not look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"\.sql$", "run": "decision_check.py"}]}) is None, True),
             ("commit after an edit it does look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"A\.swift$", "run": "decision_check.py"}]}) is None, False),
+            ("where a file stands: below the folder the command went to, in a variable, given to a program", [sorted(product_files("Bash", {"command": c}, r"\.html$")) for c in (
+                "cd site && python3 - <<'E'\nimport sys\nopen(made_up(), 'w').write(open('a.html').read())\nE", "S=/tmp/x; cd site; python3 fix.py a.html > $S/b.html; sed -i '' s/a/b/ \"$(pick)\"",
+                "cd site; cat > /tmp/fix.py <<'E'\nimport sys\nopen(sys.argv[1], 'w').write(open('in.html').read())\nE\npython3 /tmp/fix.py out.html", "cd site; python3 - a.html b.html <<'E'\nimport sys\nfor p in sys.argv[1:]:\n    open(p, 'w').write('x')\nE",
+                "python3 - <<'E'\nimport sys\nopen(sys.argv[3], 'w').write('a.html')\nE", "cd site; python3 run.html && python3 -c \"open(made_up(), 'w')\"", "cd site; python3 - c.html <<'E'\nopen(made_up(), 'w')\nE")],
+                [["site/a.html"], ["site/a.html"], ["site/out.html"], ["site/a.html", "site/b.html"], ["a.html"], [], ["site/c.html"]]),
             ("everything that holds an edit comes at once", [w in (refusal("Write", {"file_path": "proposals/new.md", "content": "x"}, [("said", "make it")], {**conf, "skill_first": [{"files": r"proposals/", "skills": ["write-spec"]}]}) or "")
                                                             for w in ("2 things hold", "1. proposals/new.md: invoke write-spec", "2. proposals/new.md is a result", "one short message each")], [True] * 4),
             ("one reason comes without a number", "things hold" in (refusal("Write", {"file_path": "proposals/new.md", "content": "x"}, [("said", "make it")], {**conf, "skill_first": []}) or "things hold"), False),
