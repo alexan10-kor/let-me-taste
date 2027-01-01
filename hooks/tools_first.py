@@ -254,6 +254,8 @@ def decide(event):
                            "so the registry can find this tool by its output.")
         elif has_header(text, FIELD if where == "tools" else OWN_HEADER):
             reasons += filter(None, [no_closest(path, text, event)])
+            if tool_registry.pick_on() and not re.search(r"(?im)^\s*(?:#|//|--|\*)\s*when\s*:\s*\S.{10,}", top(text)):
+                reasons.append(f"{os.path.basename(path)}: add '# when: <the situation that calls for it, in one sentence>', or the reader will not find this tool when it is needed.")
     return deny(" ".join(reasons)) if reasons else None
 
 
@@ -268,6 +270,8 @@ def deny(why):
 
 
 def selftest():
+    for name in ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY"):     # run from inside a session, the settings of a real project would take part
+        os.environ.pop(name, None)
     with tempfile.TemporaryDirectory() as d:
         os.environ["CLAUDE_PROJECT_DIR"] = d
         open(os.path.join(d, "TOOLS.md"), "w").close()

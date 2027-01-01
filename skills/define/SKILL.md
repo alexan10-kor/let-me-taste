@@ -69,7 +69,7 @@ The scope is what follows from the problem and nothing else, so there is less to
 
 ## 6. Keep it
 
-Write problem, outcome, where it ends and what was set aside as a decision in `decisions/` with `applies_to` `"**"`; what was only said in the chat does not reach the next task. When the problem is solved, narrow those decisions to the files they govern, or retire them. When one is reversed, mark it replaced and give the reason (`superseded_because`, see `docs/metrics.md`).
+Write problem, outcome, where it ends and what was set aside as a decision in `decisions/` with `applies_to` `"**"`; what was only said in the chat does not reach the next task. Show the two sentences in the chat as they stand in `problem.json`, and when the person agrees run `python3 ${CLAUDE_SKILL_DIR}/../../tools/checks.py --settle problem.json --said "<their words>"`. With `checks.problem` set, a new problem holds every edit until then. Name in `checks.ties` the files a decision governs, and it is shown when one of them is about to change. When the problem is solved, narrow those decisions to the files they govern, or retire them. When one is reversed, mark it replaced and give the reason (`superseded_because`, see `docs/metrics.md`).
 
 ## Going back
 

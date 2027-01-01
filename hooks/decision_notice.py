@@ -129,8 +129,8 @@ def field(d, path):
     return (m.group(1) if m else None) if pattern else d
 
 
-def load(root):
-    out, conf = [], options({"cwd": root})
+def load(root, conf=None):
+    out, conf = [], options({"cwd": root}) if conf is None else conf
     for p in sorted(glob.glob(os.path.join(root, conf.get("files") or os.path.join(folder(), "*.md")))):
         d = parse(p)
         if d:
@@ -331,7 +331,7 @@ def hook(event):
             notes.append("Active decisions about the whole problem (follow them, or ask before going against one):\n" + "\n".join(map(describe, standing)))
         if asked or conf.get("said") and re.search(conf["said"], text, re.I):
             notes.append("[decisions] This message may decide something. " + how_to_save())
-        earlier = corrected_before(event, conf)
+        earlier = [] if gate.pick.options() else corrected_before(event, conf)          # the reader brings the earlier ones of the same kind
         if earlier:
             notes.append("[decisions] This sounds like a correction, and the person corrected something earlier in this session:\n" + "\n".join(f'- "{s}"' for s in earlier[-3:])
                          + "\nIf it is the same kind, do not start by redoing the result; something let it through twice. Say how far the correction reaches and fix it there: "
@@ -371,6 +371,8 @@ def hook(event):
 
 
 def selftest():
+    for name in ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY"):     # run from inside a session, the settings of a real project would take part
+        os.environ.pop(name, None)
     failed = []
     with tempfile.TemporaryDirectory() as root:
         os.makedirs(os.path.join(root, "decisions"))

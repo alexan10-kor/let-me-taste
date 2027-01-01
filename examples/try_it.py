@@ -175,7 +175,7 @@ def stale(readme, answers):
 
 def selftest():
     want = ["Tags: a version of Folders", "Closest by its words: recipe_search", "no decision was saved", "D-0007 The first version has no sharing", f"{SPEC} is a result on its own and no plan has passed", "'Weekly recipe' 2: an agreed step would be changed",
-            "did not reach the person", "src/Search.tsx: outside the files this plan may touch", "not compared with what was agreed", "'Weekly recipe' 5: 'leaves the saved list' is not in any passing line", "The tools printed parts of the reply that did not arrive in it", "The tool that let it through comes before the result", "nobody approved it"]
+            "- The goal is 20% of users cooking every week", "src/Search.tsx: outside the files this plan may touch", "not compared with what was agreed", "'Weekly recipe' 5: 'leaves the saved list' is not in any passing line", "The tools printed parts of the reply that did not arrive in it", "The tool that let it through comes before the result", "nobody approved it"]
     answers = play()
     failed = [f"scene {i}: {answer!r}" for i, ((_, answer), mark) in enumerate(zip(answers, want), 1) if mark not in answer or "HELD BACK" in answer]
     failed += [f"expected {len(want)} scenes, got {len(answers)}"] if len(want) != len(answers) else []

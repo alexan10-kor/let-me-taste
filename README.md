@@ -52,7 +52,7 @@ To wire only some hooks by hand, clone the repository to `~/.claude/let-me-taste
 
 **The only risks in your project should be the ones you chose.**
 
-Claude Code takes risks for you without asking. This kit of skills and hooks, made for solo work with Claude Code over many sessions, is there to stop three of them. Say you have a recipe app. People save recipes and never cook them, so you look for ideas with Claude and have it write the spec.
+Claude Code takes risks for you without asking. This kit of skills and hooks, made for solo work with Claude Code over many sessions, is there to stop four of them. Say you have a recipe app. People save recipes and never cook them, so you look for ideas with Claude and have it write the spec.
 
 ### 1. Claude solves a different problem
 
@@ -73,6 +73,12 @@ You said nothing about a goal. Claude writes "Goal: 20% of users cook every week
 **With this kit:** Claude has to mark every choice it made on its own, and show them to you before it can start the spec. You can still change them.
 
 The kit does the same for code: Claude needs a plan before it changes a third file for one request.
+
+### 4. Claude hands over work that your own check would have stopped
+
+You already have a script that finds things on a shopping list people have at home. Claude finishes the spec, forgets the script, and commits a list with salt on it.
+
+**With this kit:** the script says in its first lines which files it checks. When Claude commits or deploys, a program runs every check that takes those files, and the commit waits until they pass. Nobody has to remember it.
 
 ## The four stages
 
@@ -113,6 +119,31 @@ let-me-taste  The tool that let it through comes before the result. Add the miss
 ```
 
 Both are scenes of the demo, shortened.
+
+### Your checks run by themselves
+
+A tool says what it checks in one line, among its first 40. The line is run, not only read:
+
+```
+# feature: {"name": "home", "takes": "spec", "makes": "things people have at home", "files": "specs/.*[.]md$", "check": true, "run": "python3 {tool} {file}"}
+```
+
+Turn it on in `workflow.json` with `{"checks": {"seconds": 180}}`. From then on a commit, a push or a deploy waits for the checks of the files in it:
+
+```
+let-me-taste  Not handed over. These checks take the files as they are now, ran just
+              now and did not pass:
+              FAIL  specs/weekly-recipe.md  pantry home: things people have at home
+              already at home: salt
+```
+
+- What a check said is kept together with what the file held. When the file changes, the check runs again.
+- Only you can do without a check, in your own words (`checks.py --leave`).
+- A check that does not end in time stops the commit too, and so does an error in the hook itself. Run slow ones beforehand with `checks.py <file>`.
+- `"problem": true` also holds back edits of a result until you settled which problem the session works on. `"ties"` shows Claude the decisions that belong to a file when it first changes it.
+- A pass says that the check found nothing. It does not say that the result is good.
+
+These checks are scripts of yours and call no model. Three other tools do: `pick.py` reads each message and names the tools and decisions that fit, `check_result.py` has two models read a result against your decisions, and `replay.py` tries both on earlier messages. They stay off until you set `"reader": {"on": true}`, because **every call uses your Claude plan**.
 
 ### What is kept
 
@@ -164,9 +195,12 @@ Six of its thirteen scenes:
 7. The assistant corrects the plan and starts the spec without a word to the person.
    | The plan passed, but the person has not seen how it solves the problem or what you chose on
    | your own:
-   | - plan: "People save recipes and never cook them" and 7 more did not reach the person
-   | Write these to the person, worded as in the plan, before you build. Ask about any that is hard
-   | to undo.
+   | - One saved recipe a week turns into dinner, with its shopping list
+   | - The goal is 20% of users cooking every week
+   | Write these to the person, worded as in the plan, before you build. A long text between two
+   | tool calls reaches the person cut down to a sentence or two, and a line in it is lost. Write
+   | this as a message of its own, one short sentence each, and call the tool after it. Ask about
+   | any that is hard to undo. The rest of the plan belongs in your last reply.
 
 8. The assistant also changes the search page while it is at it.
    | src/Search.tsx: outside the files this plan may touch (specs/weekly-recipe.md). If the problem
@@ -190,7 +224,7 @@ Six of its thirteen scenes:
 | `skills/deliver` | skill | measure the good ones, drop and combine until one is left, finish it |
 | `skills/decision-request` | skill | when to ask instead of assume; the question that comes first, with what is already decided and what the answer changes; labelled options with real before/after examples |
 | `skills/task-retro` | skill | at the end of a task, or when you correct what a tool let through: find what let it through, decide how far the correction reaches, at most three fixes that do not grow the rules |
-| `hooks/planning_gate.py` | UserPromptSubmit, PreToolUse and Stop hook | reminds to say which stage a new problem is in; refuses to start a document or to edit more than two source files without a plan that passed, outside the files that plan names, or before you saw how it solves the problem and what the assistant chose itself; edits of a file whose skill was not used or whose skill's first step was not done, a plan for another problem than the one that was defined, commits without the check you name, the first file for a message before its tools were searched and named, a corrected result before the tool that let it through was changed, and commands on your ask-first list (paid, published, not to be undone) that nobody approved. When a turn ended without the skill's last step, without the comparison with what was agreed or without the part its tools printed for you, the assistant is told with your next message. Each rule is off until it is set in `workflow.json` |
+| `hooks/planning_gate.py` | UserPromptSubmit, PreToolUse, PostToolUse and Stop hook | reminds to say which stage a new problem is in; refuses to start a document or to edit more than two source files without a plan that passed, outside the files that plan names, or before you saw how it solves the problem and what the assistant chose itself; edits of a file whose skill was not used or whose skill's first step was not done, a plan for another problem than the one that was defined, commits without the check you name, commits and deploys of files that did not pass [their checks](#your-checks-run-by-themselves), the first file for a message before its tools were searched and named, a corrected result before the tool that let it through was changed, and commands on your ask-first list (paid, published, not to be undone) that nobody approved. When a turn ended without the skill's last step, without the comparison with what was agreed or without the part its tools printed for you, the assistant is told with your next message. Each rule is off until it is set in `workflow.json` |
 | `hooks/tools_first.py` | PreToolUse and Stop hook | refuses a new tool or more than 10 screen steps by hand before the tool registry was opened, a tool without `input:` / `output:`, a new one that does not name the closest existing tool and why it is not extended (`closest:`), and nearly the same one-off program a second time; rebuilds the registry when a turn ends; a project without a registry gets the command that builds one |
 | `hooks/decision_notice.py` | UserPromptSubmit, PreToolUse, PostToolUse, Stop and SessionStart hook | reminds the assistant with your next message when an answer was not saved; shows the decisions about the whole problem with the first message and the others when their file is read; refuses an edit or a command that comes before them, again after the conversation was compacted; from the second correction in a session, shows the earlier ones; `--check` finds broken decision links |
 | `hooks/later.py` | UserPromptSubmit hook | hands the assistant what was still open when its last turn ended, so that no reply is written twice; wraps Stop hooks of your own that would hold a reply back |
@@ -199,6 +233,10 @@ Six of its thirteen scenes:
 | `tools/reply.py` | script | the form of each part of a reply, and whether a reply holds every part its tools printed; prints the part for a retro; labels in your language |
 | `tools/build_plan.py` | script | asks for the problem in the person's words, how the result solves it, what you will see differently (today and after) and the files it may touch; lists every choice with the person's decision behind it and marks the ones the assistant made itself; asks each plan for its numbers, for what is hard to take back and for the shape of the result, which the person chooses from a draft; refuses to drop or change an agreed step without the person's approval |
 | `tools/tool_registry.py` | script | builds `TOOLS.md`, tools grouped by output kind |
+| `tools/checks.py` | script | finds the checks that take a file, runs them and keeps what they said; `--for` lists every tool that takes the file, `--guard` runs a command only when everything passed, `--settle` keeps the problem you settled, `--faults` finds tools that say something wrong about themselves |
+| `tools/pick.py` | script | names the tools and decisions a message calls for, by what it means; calls a model, off until you turn it on |
+| `tools/check_result.py` | script | compares a result with the decisions behind it; calls two models, off until you turn it on |
+| `tools/replay.py` | script | tries `pick.py` and `check_result.py` on earlier messages and counts what they found and missed; calls the same models |
 | `tools/collab_metrics.py` | script | reversed decisions by reason, problems reopened after building, and the person's lines that may correct or undo something |
 | `tools/selftest_all.py` | script | runs every tool's `--selftest` |
 | `tools/rule_sources.py` | script | checks that every rule cites the person's words in `sources.md` or is marked `assistant judgment`; `--pairs` prints rule and quote side by side; files marked `rule-sources: exempt` (this kit's own skills) are counted, not checked; `--decisions` lists the lines that still follow a decision that was replaced |

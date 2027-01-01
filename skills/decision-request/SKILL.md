@@ -24,7 +24,14 @@ Do not fill these with an assumption:
 | Two sources disagree: a design file, a table, a decision | show both. A rule about which one wins is your recommendation, not a reason to skip the question |
 | You want to narrow the work to save effort | "sample 100 rows instead of all of them" is the person's call |
 
-A fact that a file, a tool or an earlier session can supply is looked up and put in the question. Anything else (running checks, reading, comparing, editing files, recording) goes ahead without asking.
+| The result depends on something only they have: whom it is for, what they want the reader to do, how they judge it, what happened to them, a sample they like | see "Asking for what is missing" in section 2 |
+| A correction says that something is wrong and not what would be right, or the same thing is corrected again | show the two readings on one real place; do not make a third attempt |
+| You made something and could not solve a part of it | say which part, what you tried, and ask for a better way. Do not cover it with more words |
+
+Full automation is not the goal. What an assistant judges badly and cannot learn to judge from what it has is the person's to say; the work is to find those places and make them cheap to answer.
+Never ask which tool or step to use, or about something small that is easy to change: decide it and say so in one line.
+
+A fact that a file, a tool or an earlier session can supply is looked up and put in the question. When two places disagree about it, tell the person, also when you can go on without an answer. Anything else (running checks, reading, comparing, editing files, recording) goes ahead without asking.
 
 ## 2. Shape of one request
 
@@ -47,6 +54,15 @@ Not every question is a choice between options:
 | why they did something once | name the event in their own words, and ask what they saw at that moment and what they judged by |
 | approval of something made | what it is, what you chose yourself, and for each place what it is now and what it becomes |
 | a fact confirmed | one sentence they can answer with yes or no |
+
+**Asking for what is missing.** Four short parts, so that they can answer without reading the work again:
+
+1. What you understood, and the two ways it can be read, each as the result it leads to.
+2. Where you looked and what was not there.
+3. What you need, in the form that is easiest to give: one sentence, one sample they like, a picture, one moment they remember. Never "please give more context".
+4. What you do meanwhile, and what you will take for granted without an answer.
+
+*"I read 'the card should stand out' in two ways: say first what a card is, or draw it larger. Your decisions and the last two sessions say nothing about it. Is it one of these? A page where it stood out well for you would do too. I go on with the text below it."*
 
 ## 3. One message
 

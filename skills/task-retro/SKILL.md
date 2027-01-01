@@ -30,6 +30,8 @@ At the end of a task, find what went wrong in this session, trace each item to a
    | this project from now on | a decision, or a setting or argument of the tool; the tool itself stays as it is |
    | another kind of task too; name one | the tool, skill or rule that let it through |
 
+   A fix that can be seen in the file is a check with a `# feature:` line, not a sentence.
+
    How this kit's skills work is changed in the project's own `CLAUDE.md`, or in a copy of the skill in `.claude/skills/`; an update replaces the kit's files.
 4. **Do not grow the rules.** A fix that adds a sentence names a sentence in the same file to delete or merge. A fix that adds a hook or a script deletes the rule sentence the mechanism now enforces.
 5. **Ask.** Put the evidence table (`reply.py retro rows.json` prints what was corrected, its cause and where it is fixed), the fixes and every choice `build_plan.py` listed as the assistant's own in the report and ask about each fix with the `decision-request` format.

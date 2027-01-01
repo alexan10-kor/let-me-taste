@@ -200,6 +200,8 @@ def report(rows, pairs):
 
 
 def selftest():
+    for name in ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY"):     # run from inside a session, the settings of a real project would take part
+        os.environ.pop(name, None)
     with tempfile.TemporaryDirectory() as d:
         ledger = os.path.join(d, "sources.md")
         open(ledger, "w").write(

@@ -5,6 +5,13 @@
 
 Telling an assistant to use its tools is not enough; in long sessions it goes back to doing things by hand. Each rule
 below is off until its setting exists in workflow.json at the project root, under "planning_gate". A rule refuses an act before it happens.
+With "reader" (see tools/pick.py) a small model says for every message what it calls for, and four steps are held to that instead of to word lists:
+  find      one line tells the person which of their decisions hold; what files can settle is looked up; what only the person may be able to say stands in
+            the context with the message and again before a result changes. It does not hold the work: in a trial on 40 past messages the small model
+            wanted to ask in 11 of 33 where nothing had to be asked, often for what a file says. Which tools the model names is a hint too
+  apply     the chosen decisions stand in the context again right before a result changes
+  check     their scripts run after every edit, and check_result.py before a result is committed, published or sent
+  correct   the reply says at which step a correction got through ("Missed at: check - `<tool>`"), and that step is changed before the result
 What is found when a turn ends never holds the reply back: the assistant is told with the next message (later.py).
 
   "new_problem"     regex. The first message of a session, and a later one of at least "long_message" characters (default 160; about half
@@ -24,6 +31,10 @@ What is found when a turn ends never holds the reply back: the assistant is told
                     "run" may be a list when any one of several counts. A matching file is edited only after every "before" step passed in this session. When a turn that edited one
                     ends and an "after" step has not passed since the last edit, the assistant is told with the next message. A step may be left out when the
                     reply tells the person so: "Left out: <name> - <reason>" ("left_out" sets that word in your language).
+  What has to pass before a result is committed, published or sent is not set here: every tool that says it checks a file runs on it by itself. See
+                    tools/checks.py and "checks" in workflow.json; "reader": {"deliver", "send_tools"} says what counts as handing over, the defaults
+                    stand in tools/pick.py. With "checks": {"problem": true} an edit waits until a problem and its outcome are settled: when the person
+                    spoke of a problem or a direction since, or when this session changes more than "file_limit" results.
   "verify_on_stop"  true: when a turn wrote a document or edited more than "file_limit" product files and "build_plan.py plan.json --verify" has not
                     run after the last edit, the assistant is told with the next message.
   "reply_parts"     true: the tools of this kit end with the part of the reply that belongs to their step ("[for the person: plan]"). When a part
@@ -64,6 +75,9 @@ Settings (.claude/settings.json): UserPromptSubmit and Stop without a matcher, P
     python3 planning_gate.py --selftest
 """
 import ast
+import contextlib
+import fnmatch
+import io
 import functools
 import json
 import os
@@ -74,7 +88,9 @@ import tempfile
 import unicodedata
 
 sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"), os.path.dirname(os.path.abspath(__file__))]
-from reply import PART, found, lacks, part, words  # noqa: E402
+from reply import PART, arrived, found, lacks, part, words  # noqa: E402
+import checks  # noqa: E402
+import pick  # noqa: E402
 import tool_registry  # noqa: E402
 import later  # noqa: E402
 
@@ -95,6 +111,12 @@ REASON_CHARS = 8       # a line that gives a reason has at least this many chara
 WORK_CALLS = 3         # a turn with more tool calls than this is work, not a look (assistant judgment)
 SKILL_CALL = re.compile(rb'"name": ?"Skill"')      # looked for in the whole transcript: a skill invoked early in a long session was still invoked
 LEFT_OUT = "Left out"
+STEPS = "find", "apply", "check", "correct"
+REPLY_CHARS = 600      # a shorter reply explains little (assistant judgment)
+CHECK_SECONDS = 20     # one question to git
+SHORT = ("A long text between two tool calls reaches the person cut down to a sentence or two, and a line in it is lost. Write this as a message of its own, one short sentence each, and call the tool after it.")
+HANDOVER_SECONDS = 300 # the checks before a handover; hooks.json gives this hook more, because a hook that is cut off lets the work through
+EVERYTHING = re.compile(r"git add (?:-A|-u|--all|\.(?=[\s;&\"]|$))|commit\b[^;&|]*? (?:-[a-zA-Z]*a[a-zA-Z]*|--all)\b")
 NOT_PERSON = ("This session is being continued", "Stop hook feedback", "[Request interrupted", "<task-notification", "Caveat:",
               "Background (from the session", "Something went wrong while you were working", "The app was quit while you were working")
 APPROVED = re.compile(r"APPROVED_BY=(?:\"([^\"]+)\"|'([^']+)')")
@@ -472,7 +494,7 @@ def effects(command):
 def scratch_script(path):
     """The text of a script in the temporary folder, as a list; empty for one of the project's own, which is a tool and answers for itself."""
     try:
-        if path.endswith((".py", ".sh")) and temporary(path) and os.path.getsize(path) < SCRIPT_BYTES:
+        if UNKNOWN not in path and path.endswith((".py", ".sh")) and temporary(path) and os.path.getsize(path) < SCRIPT_BYTES:
             with open(path, encoding="utf-8", errors="replace") as f:
                 return [f.read()]
     except OSError:
@@ -504,11 +526,11 @@ def inline_programs(command):
 
 
 def temporary(path):
-    """In the system's temporary folder, unless the project itself lives there."""
+    """In the system's temporary folder, unless the project itself or this kit lives there."""
     root = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     real = os.path.realpath(path) if os.path.isabs(path) else ""
     folders = [os.path.realpath(p) for p in ("/tmp", "/var/folders", tempfile.gettempdir())]
-    return bool(real) and not real.startswith(root + os.sep) and any(real.startswith(f + os.sep) for f in folders)
+    return bool(real) and not real.startswith((root + os.sep, os.path.realpath(KIT) + os.sep)) and any(real.startswith(f + os.sep) for f in folders)
 
 
 def written(name, data):
@@ -577,12 +599,11 @@ def last_plan(log):
 
 def unseen(plan, log, conf):
     """How the plan solves the problem and what it marks as the assistant's own, as far as the assistant has not written them to the person.
-    With reply_parts it is the whole part of the plan: what looks different, before and after, is where a wrong problem shows."""
-    whole = found([plan]).get("plan") if conf.get("reply_parts") else None
-    if whole:
-        return lacks({"plan": whole}, "\n".join(e[1] for e in log if e[0] == "wrote"))
-    wrote = squash(" ".join(e[1] for e in log if e[0] == "wrote"))
-    return [s for s in SOLUTION.findall(plan) + OWN_CHOICE.findall(plan) if squash(s) not in wrote]
+    Not the whole plan: a long text between two tool calls reaches the person cut down to a sentence or two, so nobody could show it there.
+    With reply_parts its words may differ, as long as one message holds them, and the whole part is owed in the last reply (not_shown)."""
+    wrote = [e[1] for e in log if e[0] == "wrote"]
+    return [s for s in dict.fromkeys(SOLUTION.findall(plan) + OWN_CHOICE.findall(plan))
+            if squash(s) not in squash(" ".join(wrote)) and not (conf.get("reply_parts") and any(arrived(s, w) for w in wrote))]
 
 
 def printed_by_script(e):
@@ -754,6 +775,205 @@ def tools_not_run(log, conf):
     return sorted({n for n in named_tools(log, rule)} - started - skills_used(now))
 
 
+def last_said(log):
+    return next((e[1] for e in reversed(log) if e[0] == "said"), "")
+
+
+def named_rule(conf):
+    return conf.get("tools_named") if isinstance(conf.get("tools_named"), dict) else {}
+
+
+def results_of(name, data, conf):
+    """The files of a result, as the reader's own setting names them or as the other rules do."""
+    return result_files(name, data, {"files": pick.options().get("files") or named_rule(conf).get("files")}, conf)
+
+
+def chosen_tools(choice):
+    return "; ".join(f"`{t['name']}{' ' + t['part'] if t.get('part') else ''}`" + (f" ({t['why']})" if t["why"] else "") for t in choice["tools"])
+
+
+def told(log, word):
+    """Did the assistant write a line "<word>: ..." with something in it for this message?"""
+    line = re.compile(rf"^\W*{re.escape(word)}\W*:\s*\S.{{{REASON_CHARS - 1},}}", re.M | re.I)
+    return any(e[0] == "wrote" and line.search(e[1]) for e in since(log, 1))
+
+
+def left_open(name, data, log, conf, choice):
+    """Why this edit waits: the person was not told which of their decisions hold."""
+    made, line = results_of(name, data, conf), pick.words(pick.options())["decisions"]
+    if not made or not choice["decisions"] or any(e[0] == "wrote" and re.search(rf"^\W*{re.escape(line)}\W*:\W*\w", e[1], re.M | re.I) for e in since(log, 1)):
+        return None
+    return f"{', '.join(sorted(made))}: The person was not told which of their decisions hold. Write one line in their words, without numbers: \"{line}: <what was decided>\"."
+
+
+def open_question(log, choice):
+    """What may have to be asked, as the assistant reads it again before it changes a result; "" once it said where it found it or what it assumes."""
+    ask, say = choice.get("ask"), pick.words(pick.options())
+    return f"Nobody may have said this yet: {ask['missing']}. {ASKING.format(**say)}" if ask and not told(log, say["found"]) and not told(log, say["assumed"]) else ""
+
+
+def hands_over(name, data):
+    """(is this a tool that sends files?, does this call hand a result over at all?)"""
+    own = handing()
+    sends = bool(re.search(own.get("send_tools") or pick.SEND_TOOLS, name))
+    return sends, sends or any(starts(name, data, c) for c in own.get("deliver") or pick.DELIVER)
+
+
+def handing():
+    """"deliver" and "send_tools" hold for the checks too, when no model is on."""
+    path = os.environ.get("WORKFLOW_CONFIG") or os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), "workflow.json")
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f).get("reader") or {}
+
+
+def to_check(name, data, log):
+    """The files this call hands over, as far as the call, the session and git can say."""
+    root, text = os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()), unicodedata.normalize("NFC", json.dumps(data, ensure_ascii=False))
+    made = set().union(*(product_files(e[1], e[2], "") for e in log if e[0] == "tool"))
+    if hands_over(name, data)[0]:
+        given = {w for v in data.values() for x in (v if isinstance(v, list) else [v]) for w in (x.values() if isinstance(x, dict) else [x]) if isinstance(w, str)}
+        return {f for f in given if os.path.isfile(os.path.join(root, f))} | {f for f in made if os.path.basename(f) in text}
+
+    def git(*words):
+        r = subprocess.run(["git", "-C", root, *words, "--name-only", "-z"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=CHECK_SECONDS)
+        return {os.path.relpath(os.path.join(top, p), root) for p in r.stdout.decode("utf-8", "replace").split("\0") if p} if top and not r.returncode else set()
+    top = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+    if starts(name, data, "git commit"):
+        words = {unicodedata.normalize("NFC", w).rstrip("/") for w in re.split(r"[\s\"';&|()]+", str(data.get("command", ""))) if w.strip("./")}
+        sure = git("diff", "--cached") | {w for w in words if os.path.isfile(os.path.join(root, w))} | {f for f in made if any(f == w or f.startswith(w + "/") or os.path.basename(w) == os.path.basename(f) for w in words)}
+        return sure | (made if EVERYTHING.search(text) or not sure else set())
+    return git("diff", "@{u}..HEAD") or made if starts(name, data, "git push") else made
+
+
+def not_passed(name, data, log):
+    """Run what these files did not pass yet, and say why they are not handed over. Here a broken gate holds the work: nobody would notice that nothing was checked."""
+    if not checks.settings() or not hands_over(name, data)[1]:
+        return None
+    try:
+        bad = [r for r in checks.run(to_check(name, data, log), checks.settings(), checks.settings().get("handover_seconds", HANDOVER_SECONDS)) if not r[2]["passed"]]
+    except Exception as e:
+        return f"The checks could not run ({e!r}), so this is not handed over. Repair that first."
+    return (f"Not handed over. These checks take the files as they are now, ran just now and did not pass:\n{checks.told(bad)}\nFix what they find and hand it over again; they run by themselves. One that did not end in time: run python3 \"{KIT}/tools/checks.py\" <file> in the background first. When a check is wrong, change the check. "
+            f"Only the person can do without one: python3 \"{KIT}/tools/checks.py\" --leave \"<check>\" <file> --said \"<their words>\".") if bad else None
+
+
+def person_said(name, data, log):
+    """Why a call that leaves a check out, settles the problem or writes the record is refused: what has to come from the person did not."""
+    own = checks.settings()
+    if own and any(checks.short(p) == checks.short(checks.record_path(own)) for p in written(name, data) if p and UNKNOWN not in p):
+        return "This file says what passed. Only checks.py writes it."
+    for words in effects(str(data.get("command", "")))[1] if name == "Bash" else ():
+        act = next((w for w in ("--leave", "--settle") if w in words[:-1]), None)
+        if not act or not any(os.path.basename(w) == "checks.py" for w in words) or "--said" not in words[:-1]:
+            continue
+        quote = squash(words[words.index("--said") + 1])
+        if len(quote) < 2 or not any(quote in squash(e[1]) for e in log if e[0] == "said"):
+            return f"The person did not say \"{words[words.index('--said') + 1]}\" in this session. Show them what this is about and ask."
+        if act == "--settle":
+            try:
+                with open(os.path.join(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd(), words[words.index(act) + 1]), encoding="utf-8") as f:
+                    p = json.load(f)
+                missing = [s for s in (p["problem"], p["outcome"]["change"]) if not any(squash(s) in squash(e[1]) for e in log if e[0] == "wrote")]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                return f"The problem cannot be read ({e!r})."
+            if missing:
+                return "The person has not seen this yet, word for word: " + " / ".join(missing)
+    return None
+
+
+def unsettled(name, data, log, conf):
+    """Why this edit waits: the result of define, a problem and an outcome the person agreed to, is what develop takes, and it is not there."""
+    own = checks.settings()
+    made = results(name, data, conf) if own.get("problem") else set()
+    if not made:
+        return None
+    ids = {e[3] for e in log if e[0] == "tool" and "--settle" in str(e[2]) and ran([e], "checks.py", "--settle")}
+    at = max([i for i, e in enumerate(log) if e[0] == "result" and e[1] in ids and "Settled problem:" in e[2]], default=-1)
+    new = [i for i, e in enumerate(log) if e[0] == "said" and i > at and len(e[1]) >= conf.get("long_message", LONG_MESSAGE) and conf.get("new_problem") and re.search(conf["new_problem"], e[1], re.I)]
+    same = own.get("same") or "Same problem"
+    if new and at >= 0 and any(e[0] == "wrote" and re.search(rf"^\W*{re.escape(same)}\W*:\s*\S.{{{REASON_CHARS - 1},}}", e[1], re.M | re.I) for e in log[new[-1]:]):
+        return None
+    if not new and at >= 0:
+        return None
+    edited = made if new else made.union(*(results(e[1], e[2], conf) for e in log if e[0] == "tool"))
+    if not new and len(edited) <= conf.get("file_limit", FILE_LIMIT):
+        return None
+    return (("The person spoke of a problem or a direction and nothing was settled since. " if new else f"This is result number {len(edited)} of this session and no problem was settled in it. ")
+            + "Use the skill define: who has which problem, and what people do or have afterwards. Show the person both sentences; once they agree, "
+            + f"python3 \"{KIT}/tools/checks.py\" --settle <problem.json> --said \"<their words>\"." + (f" If the settled problem still holds, tell the person: \"{same}: <the problem>\"." if at >= 0 else ""))
+
+
+def unsaid_results(name, data, log, conf):
+    """Why this edit waits: the person was not told what this step has to produce, so a wrong reading shows only in the result."""
+    word, made = checks.settings().get("results"), results_of(name, data, conf)
+    if not word or not made or told(log, word):
+        return None
+    known = checks.features(checks.settings())
+    takes = sorted({f"{checks.name_of(f)} ({f.get('makes', '')})" for p in made for f in checks.taking(p, known, checks=False)})
+    return f"Tell the person in one line what this step has to produce: \"{word}: <what>, <what>\". {SHORT} Then use the tools that make it." + (f" These take {', '.join(sorted(made))}: {'; '.join(takes)}." if takes else "")
+
+
+def holds_for(name, data, log, now=None):
+    """The decisions tied to a file this session writes for the first time."""
+    own, before = checks.settings(), {checks.short(p) for e in log if e[0] == "tool" and e[3] != now for p in written(e[1], e[2]) if p and UNKNOWN not in p}
+    new = sorted({checks.short(p) for p in written(name, data) if p and UNKNOWN not in p} - before) if own.get("ties") else []
+    lines = [f"{f}: " + "; ".join(f"{d['says']} ({d['id']})" for d in found) for f in new for found in [checks.ties(f, own)] if found]
+    return "[four steps] These decisions of the person are tied to what you are about to change. Keep to them; when the task goes against one, tell the person first.\n" + "\n".join(lines) if lines else ""
+
+
+def badly_described(name, data):
+    """What a tool that was just written does not say about itself."""
+    own = checks.settings()
+    ours = {os.path.realpath(p) for p in checks.tool_files()} if own else set()
+    paths = {os.path.realpath(checks.full(p)) for p in written(name, data) if p and UNKNOWN not in p}
+    found = [f"{checks.short(p)}: {x}" for p in sorted(paths & ours) for x in checks.faults(p, own)]
+    return "\n".join(found) + f"\nPut it into the head of the tool (the form stands in {KIT}/tools/checks.py). What is not said there cannot be found or run." if found else None
+
+
+ASKING = ("First look whether a decision, a file or an earlier session says it; then write \"{found}: <the answer> - <where it stands>\" and go on. Otherwise ask, as decision-request says: what you understood, where you looked, "
+          "what is missing and what it changes, and what they could give you. Ask one thing, and go on with what does not depend on it. Only when it is small and easy to change, write \"{assumed}: <what> - <why it is easy to change>\" instead. "
+          "Do not ask which tool or step to use.")
+
+
+def records_changed(log):
+    """Was a decision, or what the reader knows about tools and decisions, written?"""
+    own, root = pick.options(), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    places = [p for p in (own.get("notes"), (own.get("decisions") or {}).get("files"), "decisions/*.md") if p]
+    paths = [os.path.relpath(os.path.realpath(os.path.join(root, p)), root) for e in log if e[0] == "tool" for p in written(e[1], e[2])]
+    return any(fnmatch.fnmatch(unicodedata.normalize("NFC", p), unicodedata.normalize("NFC", w)) for p in paths for w in places)
+
+
+def chosen_note(choice, conf):
+    """What the reader found for this message, and what the assistant owes the person for it."""
+    say, word = pick.words(pick.options()), named_rule(conf).get("word") or "Tools"
+    lines = ["[four steps] " + pick.describe(choice)]
+    if registry_text()[1]:
+        lines.append((f"These may fit, a hint and no more: {chosen_tools(choice)}. " if choice["tools"] else "") + f"Search {registry_text()[0]} by what each step has to produce (python3 \"{KIT}/tools/tool_registry.py\" --find <output>), "
+                     f"tell the person in one line \"{word}: `<name>`, `<name>`\" and run them. {MISSING}")
+
+    if choice.get("look_up"):
+        lines.append("Look this up yourself before you work, in the decisions, the files and earlier sessions, and do not ask the person: " + "; ".join(choice["look_up"]) + ". When two places disagree, tell them, also when you can go on without an answer.")
+    if choice.get("ask"):
+        ask = choice["ask"]
+        lines.append(f"Perhaps only the person can say this, and the result may depend on it: {ask['missing']}." + (f" It can be read as: {' / '.join(ask['readings'])}." if ask["readings"] else "") + (f" They could give: {ask['need']}." if ask["need"] else "") + " " + ASKING.format(**say))
+    last = choice.get("last") or {}
+    if last.get("ask"):
+        lines.append(f"Your last turn was about something open: {last['ask']['missing']}. When this message settles it, save the answer as a decision with the situation it holds for (when), so that nobody asks it again.")
+    if choice["kind"] == "correction" and last.get("kind") == "correction":
+        lines.append("This is the second correction in a row. If you cannot say in one sentence what would have been right, do not try a third time: show the two ways you can read it on one real place, and ask.")
+    if choice["decisions"]:
+        lines.append(f"Put what holds into one line for the person, in their words and without numbers: \"{say['decisions']}: <what was decided>\".")
+    if choice["kind"] == "correction":
+        lines.append(f"This corrects something. First find out at which step it got through: {say['find']} (the decision or tool was there and not used), {say['apply']} (it was known and not followed), {say['check']} (nothing measures it, or "
+                     f"the check is wrong), {say['correct']} (an earlier correction was kept in a way that broke this one). Tell the person \"{say['missed']}: <step> - `<tool or record>`\" and change that before the result. "
+                     "Keep the correction as the whole sentence, the situation and the reason, never as one word for another.")
+    if choice["explains"]:
+        lines.append(f"Before you send the reply, write it to a file and run python3 \"{KIT}/tools/check_result.py\" --reply <file>; once it is on the screen nothing can take it back.")
+    return "\n".join(lines)
+
+
 def corrected(log, conf):
     """The sentence with which the last message corrects something that was made before it in this session, or ""."""
     import decision_notice          # here and not above: it imports this file
@@ -777,12 +997,30 @@ def tools_changed(log, rule):
     return out
 
 
-def tool_first(name, data, log, conf):
+def missed_step(log):
+    """The step at which the assistant told the person that a correction got through, or ""."""
+    say = pick.words(pick.options())
+    line = re.compile(rf"^\W*{re.escape(say['missed'])}\W*:\W*({'|'.join(re.escape(say[k]) for k in STEPS)})(?!\w)", re.M | re.I)
+    said = next((m.group(1).lower() for e in reversed(since(log, 1)) if e[0] == "wrote" for m in [line.search(e[1])] if m), "")
+    return next((k for k in STEPS if say[k].lower() == said), "")
+
+
+def tool_first(name, data, log, conf, choice=None):
     """Why this edit of a result has to wait until the tool that let the corrected thing through was changed, or None."""
     rule = conf.get("fix_tool_first")
     made = result_files(name, data, rule, conf) if isinstance(rule, dict) else set()
-    sentence = corrected(log, conf) if made and registry_text()[1] else ""
+    if choice:          # the reader knows what the message means, the word list does not
+        earlier = log[:len(log) - len(since(log, 1))]
+        sentence = pick.one_line(last_said(log), 200) if choice["kind"] == "correction" and made and registry_text()[1] and any(e[0] == "tool" and result_files(e[1], e[2], rule, conf) for e in earlier) else ""
+    else:
+        sentence = corrected(log, conf) if made and registry_text()[1] else ""
     if not sentence:
+        return None
+    step, say = missed_step(log) if choice else "", pick.words(pick.options())
+    if choice and not step:
+        return (f"{', '.join(sorted(made))}: the person corrected what was made: \"{sentence}\". Tell them at which step it got through, \"{say['missed']}: <{' | '.join(say[k] for k in STEPS)}> - `<tool or record>`\", "
+                "change that, and then the result.")
+    if step in ("find", "apply") and records_changed(since(log, 1)):
         return None
     now, fine, propose = since(log, 1), rule.get("fine") or FINE, rule.get("propose") or PROPOSE
     line = re.compile(rf"^\W*(?:{re.escape(fine)}|{re.escape(propose)})\W*:\s*\S.{{{REASON_CHARS - 1},}}", re.M | re.I)
@@ -858,13 +1096,16 @@ def coverage(conf, root):
     out += [f"skill_first {r['files']}: {matched(r['files'])}" for r in conf.get("skill_first") or []]
     out += [f"skill_steps {r['files']}: {matched(r['files'])}; before: {', '.join(s['step'] for s in r.get('before') or []) or '-'}; after: {', '.join(s['step'] for s in r.get('after') or []) or '-'}"
             for r in conf.get("skill_steps") or []]
+    out += [f"{checks.name_of(f)}: {matched(f['files'])}; {f.get('makes', '')}" for f in checks.features(checks.settings()) if f.get("check") and f.get("files")]
     out += [f"before_commit {s}: {'found' if any(os.path.basename(f) == s for f in files) else 'NOT FOUND in the project'}" + (f", for {matched(p)}" if p else "") for p, s in before_commit(conf)]
     out += [f"content of {r['tool']}: on" for r in conf.get("content") or []]
+    own = pick.options()
+    out.append("reader: " + (f"on ({own.get('model') or 'haiku'}); results: {matched(own['files']) if own.get('files') else 'as in the other rules'}; the word rules hold only when it does not answer" if own else "off, no model is called"))
     out += [f"new_problem: {'on' if conf.get('new_problem') else 'off'}", f"verify_on_stop: {'on' if conf.get('verify_on_stop') else 'off'}", f"reply_parts: {'on' if conf.get('reply_parts') else 'off'}", "ask_first: " + (", ".join(ask_first(conf)) or "off")]
     return "\n".join(out)
 
 
-def refusal(name, data, log, conf):
+def refusal(name, data, log, conf, choice=None):
     listed = next((p for p in ask_first(conf) if starts(name, data, p)), None)
     if listed:
         m = APPROVED.search(str(data.get("command", "")))
@@ -874,7 +1115,8 @@ def refusal(name, data, log, conf):
         if not by_person and not (skill and skill in skills_used(log)):
             return (f"'{listed}' is on this project's ask-first list (it costs money, reaches other people or cannot be undone) and nobody approved it. Tell the person what it will do and ask. Once approved, put APPROVED_BY=\"<their exact words>\" "
                     "in front, or APPROVED_BY=\"skill:<name>\" when a skill invoked in this session prescribes the run.")
-    waits = tool_first(name, data, log, conf) or tools_unnamed(name, data, log, conf)
+    waits = person_said(name, data, log) or tool_first(name, data, log, conf, choice) or unsettled(name, data, log, conf) or tools_unnamed(name, data, log, conf)
+    waits = waits or unsaid_results(name, data, log, conf) or (left_open(name, data, log, conf, choice) if choice else None) or not_passed(name, data, log)
     if waits:
         return waits
     for rule in conf.get("skill_first") or []:
@@ -920,22 +1162,38 @@ def refusal(name, data, log, conf):
                 "at the end. If it cannot, add it to the plan, run it again and tell the person why.")
     if hidden:
         return ("The plan passed, but the person has not seen how it solves the problem or what you chose on your own:\n" + "\n".join(f"- {s}" for s in hidden)
-                + "\nWrite these to the person, worded as in the plan, before you build. Ask about any that is hard to undo.")
+                + f"\nWrite these to the person, worded as in the plan, before you build. {SHORT} Ask about any that is hard to undo. The rest of the plan belongs in your last reply.")
     return None
 
 
+def read_message(event, text, log):
+    """(choice, why there is none). One call of the small model; when it is late or broken, the word rules take this message."""
+    before = [e for e in log[:-1] if e[0] in ("said", "wrote")][-6:]
+    try:
+        choice, _ = pick.pick(text, "\n\n".join(("Person: " if e[0] == "said" else "Assistant: ") + e[1] for e in before))
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+        return None, "it took too long" if isinstance(e, subprocess.TimeoutExpired) else str(e)[:160]
+    last = next((r["choice"] for r in reversed(pick.kept(event.get("session_id")))), None)
+    choice["last"] = {"kind": last["kind"], "ask": last.get("ask")} if last else {}
+    pick.keep(event.get("session_id"), text, choice)
+    return choice, ""
+
+
 def decide(event, conf):
-    if not conf:
+    if not conf and not pick.options() and not checks.settings():
         return None
     kind = event.get("hook_event_name", "")
     if kind == "UserPromptSubmit":
         text = person_text({"type": "user", "message": {"content": event.get("prompt", "")}})
         log = events(event["transcript_path"], conf)
         log = log if log and log[-1] == ("said", text) else log + [("said", text)]
+        choice, late = read_message(event, text, log) if text and pick.options() else (None, "")
+        if choice:
+            return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": chosen_note(choice, conf)}}
         sentence = corrected(log, conf) if text else ""
         first = (f"[planning gate] This sounds like a correction of something made here: \"{sentence}\". Before you touch the result, find the tool that let it through, add this case to its selftest and "
                  "change it until it catches the case. If this corrects nothing, ignore this." if sentence else None)
-        note = "\n\n".join(n for n in (reminder(text, log, conf), first, tools_reminder(conf) if text else None) if n)
+        note = "\n\n".join(n for n in (late and f"[four steps] The reader did not answer ({late}), so the word rules hold for this message.", reminder(text, log, conf), first, tools_reminder(conf) if text else None) if n)
         return {"hookSpecificOutput": {"hookEventName": kind, "additionalContext": note}} if note else None
     if kind == "Stop":
         log = events(event["transcript_path"], conf)
@@ -943,10 +1201,13 @@ def decide(event, conf):
             log.append(("wrote", event["last_assistant_message"]))       # the transcript may not hold the last message yet
         left, hidden = steps_left(log, conf) if conf.get("skill_steps") else [], not_shown(log, conf) if conf.get("reply_parts") else []
         line, notes = f"\"{conf.get('left_out') or LEFT_OUT}: %s - <reason>\"", []
+        choice = pick.choice_for(event.get("session_id"), last_said(log)) if pick.options() else None
+        if choice and choice["explains"] and len(next((e[1] for e in reversed(log) if e[0] == "wrote"), "")) > REPLY_CHARS and not ran(since(log, 1), "check_result.py", "--reply"):
+            notes.append("The last reply explained or proposed something and went out without check_result.py --reply. Check the next one before you send it.")
         if left:
             notes.append("The last turn edited files that " + ", ".join(sorted({r["skill"] for r, _ in left})) + " covers, and a step is missing since the last edit: "
                          + "; ".join(describe_step(s) for _, s in left) + ". Do it and fix what it finds, or tell the person why not in a line " + line % left[0][1]["step"] + ".")
-        if unsearched(log, conf):
+        if not choice and unsearched(log, conf):
             notes.append(f"The last turn was work and {registry_text()[0]} was not searched in it. Before going on, search it for what that turn made, and say which existing tool would have done or checked it.")
         idle = tools_not_run(log, conf)
         if idle:
@@ -963,11 +1224,202 @@ def decide(event, conf):
                          "the widest step first. For a part that does not, say so in a line " + line % "<step>" + ".")
         return {"later": "\n\n".join(notes)} if notes else None
     name = event.get("tool_name", "")
-    why = refusal(name, event.get("tool_input") or {}, events(event["transcript_path"], conf), conf)
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}} if why else None
+    log, data = events(event["transcript_path"], conf), event.get("tool_input") or {}
+    choice = pick.choice_for(event.get("session_id"), last_said(log)) if pick.options() else None
+    if kind == "PostToolUse":
+        found = badly_described(name, data)
+        return {"decision": "block", "reason": found} if found else None
+    why = refusal(name, data, log, conf, choice)
+    if why:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}
+    this = event.get("tool_use_id") or 0       # the transcript may hold this very call already
+    edits, notes = [e for e in since(log, 1) if e[0] == "tool" and e[3] != this and results_of(e[1], e[2], conf)], [holds_for(name, data, log, this)]
+    if choice and not edits and results_of(name, data, conf):
+        unsaid = open_question(log, choice)
+        if unsaid or choice["decisions"] or choice["corrections"] or pick.premises(choice):
+            notes.append("[four steps] You are about to change a result. What holds for it:\n" + "\n".join(x for x in (pick.describe(choice), unsaid) if x))
+    note = "\n\n".join(n for n in notes if n)
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}} if note else None
+
+
+def reader_cases():
+    """The four steps on a project with a made-up reader: nothing is called."""
+    import check_result
+    keys, before_store = ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY", pick.INSIDE), pick.STORE
+    old = {k: os.environ.pop(k, None) for k in keys}
+    with tempfile.TemporaryDirectory(dir=KIT) as d:          # not in the temporary folder: files there never count as a result
+        answer = {"kind": "correction", "stage": "develop", "tools": [{"name": "grey", "why": "paper"}], "decisions": ["D-1"], "corrections": [1], "about": "the letter", "explains": True, "look_up": ["the address"]}
+        asks = {**answer, "kind": "work", "decisions": [], "ask": {"missing": "who reads it", "readings": ["a friend", "an office"], "need": "one name"}}
+        model = f"import json,sys\nt=sys.stdin.read()\nm=t.split('<message>')[1]\nprint('late' if 'broken' in t else json.dumps({{'type':'result','result':json.dumps({asks!r} if 'nicer' in m else {answer!r} if 'grey' in m else dict({answer!r},kind='work')),'usage':{{}}}}))\n"
+        conf = {"documents": r"letters/", "tools_named": {}, "fix_tool_first": {}}
+        for name, text in {"tools/grey.py": "# input: a letter\n# output: is it on grey paper\nimport sys\nsys.exit('white' if 'white' in open(sys.argv[1]).read() else 0)\n", "model.py": model, "TOOLS.md": "Folders: `tools`\n| grey | script |\n",
+                           "decisions/D-1.md": "---\nid: D-1\ntitle: Letters go out on grey paper\nstatus: active\ndate: 2026-02-01\n---\n", "letters/a.txt": "white", "letters/b.txt": "fine",
+                           "notes.json": json.dumps({"decisions": {"D-1": {"check": {"tool": "grey"}}}, "corrections": [{"text": "a", "situation": "b", "said": "never white"}]}),
+                           "workflow.json": json.dumps({"planning_gate": conf, "reader": {"on": True, "notes": "notes.json", "command": [sys.executable, os.path.join(d, "model.py")]}})}.items():
+            os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        os.environ["CLAUDE_PROJECT_DIR"], pick.STORE = d, os.path.join(d, "store")
+        try:
+            path, script = os.path.join(d, "t.jsonl"), os.path.join(d, "tools", "grey.py")
+            edit, a = {"file_path": os.path.join(d, "letters", "a.txt")}, [0]
+
+            def row(kind, *blocks):
+                return {"type": kind, "message": {"content": list(blocks)}}
+
+            def use(name, **data):
+                a[0] += 1
+                return row("assistant", {"type": "tool_use", "name": name, "input": data, "id": f"t{a[0]}"})
+
+            def ran_ok(command, text):
+                call = use("Bash", command=command)
+                return [call, row("user", {"type": "tool_result", "tool_use_id": f"t{a[0]}", "content": text})]
+
+            def say(text):
+                return row("assistant", {"type": "text", "text": text})
+
+            def go(rows, kind="PreToolUse", tool="Edit", data=edit, **more):
+                with open(path, "w") as f:
+                    f.write("\n".join(json.dumps(r) for r in rows))
+                out = decide({"hook_event_name": kind, "transcript_path": path, "session_id": "s", "tool_name": tool, "tool_input": data, **more}, conf) or {}
+                own = out.get("hookSpecificOutput") or {}
+                return own.get("permissionDecisionReason") or own.get("additionalContext") or out.get("reason") or out.get("later") or ""
+            start = [row("user", {"type": "text", "text": "a letter"}), use("Edit", **edit), row("user", {"type": "text", "text": "should be grey"})]
+            note = go(start, "UserPromptSubmit", prompt="should be grey")
+            second = go(start, "UserPromptSubmit", prompt="should be grey")
+            wish = [row("user", {"type": "text", "text": "a letter"}), use("Edit", **edit), row("user", {"type": "text", "text": "make it nicer"}), *ran_ok("python3 tool_registry.py --find letter", "grey"), say("Tools: `grey`")]
+            question = go(wish[:3], "UserPromptSubmit", prompt="make it nicer")
+            waits, held = go(wish), (decide({"hook_event_name": "PreToolUse", "transcript_path": path, "session_id": "s", "tool_name": "Edit", "tool_input": edit}, conf) or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+            found, small = go([*wish, say("Found: an office reads it - decisions/D-1.md")]), go([*wish, say("Assumed: a friend - one word to change")])
+            after = go([*wish, row("user", {"type": "text", "text": "an office"})], "UserPromptSubmit", prompt="an office")
+            go(start, "UserPromptSubmit", prompt="should be grey")
+            look = ran_ok("python3 tool_registry.py --find letter", "grey")
+            named = say("Tools: `grey`\nDecisions: letters go out on grey paper")
+            fixed = [*look, named, say("Missed at: check - `grey`"), use("Edit", file_path=script), *ran_ok("python3 tools/grey.py --selftest", "pass")]
+            out = [("the message brings the decision, the tool and the earlier correction", [w in note for w in ("grey paper", "`grey`", "never white", "Missed at", "--reply")], [True] * 5),
+                   ("the word rules keep quiet", "For this message too" in note, False),
+                   ("a correction needs its step first", "at which step" in go([*start, named]), True),
+                   ("the step alone is not the change", "was changed" in go([*start, *fixed[:5]]) and "selftest" in go([*start, *fixed[:4]]), True),
+                   ("no tool is named", "nobody was told" in go([*start, *fixed[:2], *fixed[3:]]), True),
+                   ("another tool than the hint is fine", "calls for" in note or "a hint and no more: `grey`" not in note, False),
+                   ("a decision that is not told", "was not told" in go([*start, *fixed[:2], say("Tools: `grey`"), *fixed[3:]]), True),
+                   ("what files can say is looked up", "do not ask the person: the address" in note, True),
+                   ("two corrections in a row", ("second correction" in note, "second correction" in second), (False, True)),
+                   ("what only the person can say comes up twice and holds nothing", ("who reads it" in question and "a friend / an office" in question, "said this yet: who reads it" in waits, held), (True, True, None)),
+                   ("found in a file, or small and easy to change", ("said this yet" in found, "said this yet" in small), (False, False)),
+                   ("the answer is kept", "save the answer as a decision" in after, True),
+                   ("what holds stands there again at the first edit", "about to change" in go([*start, *fixed]), True),
+                   ("once for a message", go([*start, *fixed, use("Edit", **edit)]), ""),
+                   ("a long explanation that was not checked", "--reply" in go([*start, say("x" * 700)], "Stop", data={}), True)]
+            os.remove(edit["file_path"])
+            late = go([row("user", {"type": "text", "text": "broken letter"})], "UserPromptSubmit", prompt="broken letter")
+            out += [("the word rules take over when it does not answer", "did not answer" in late and "For this message too" in late, True),
+                    ("only a tool of the registry checks", check_result.command_of({"tool": "nothing"}, "x", check_result.all_tools()), None)]
+            return [name for name, got, want in out if got != want]
+        finally:
+            pick.STORE = before_store
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.update({k: v})
+
+
+def check_cases():
+    """What no model decides: the checks before a handover, the problem before the edit, the decisions tied to a file. Every way around it that was thought of is tried."""
+    keys = ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY")
+    old = {k: os.environ.pop(k, None) for k in keys}
+    with tempfile.TemporaryDirectory(dir=KIT) as d:
+        conf = {"documents": r"letters/", "new_problem": "problem", "long_message": 10, "file_limit": 2}
+        own = {"problem": True, "results": "Results", "ties": {"letters/*": [{"id": "D-1", "says": "grey only"}], os.path.join(KIT, "x*"): [{"id": "D-2", "says": "this is the original"}]}}
+        line = {"name": "grey", "takes": "letter", "makes": "white words", "files": r"letters/", "check": True, "run": "python3 {tool} {file}"}
+        plan = {"stage": "define", "problem": "letters are white", "who": "the post office", "given": "\"make them grey\"", "outside": [{"what": "envelopes", "why": "nobody sees them"}],
+                "outcome": {"change": "people keep them", "seen_by": "kept letters", "today": "unknown", "enough": "one in two", "other_way": "better paper", "by": "\"make them grey\""}}
+
+        def put(name, text):
+            os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+
+        def setup(**more):
+            put("workflow.json", json.dumps({"planning_gate": conf, "checks": {**own, **more}}))
+
+        def use(name, n, **data):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": data, "id": f"t{n}"}]}}
+
+        def say(text):
+            return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+        def person(text):
+            return {"type": "user", "message": {"content": text}}
+
+        def result(n, text):
+            return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": text}]}}
+
+        def go(rows, tool, kind="PreToolUse", **data):
+            put("t.jsonl", "\n".join(json.dumps(r) for r in rows))
+            out = (decide({"hook_event_name": kind, "transcript_path": os.path.join(d, "t.jsonl"), "session_id": "s", "tool_name": tool, "tool_input": data}, conf) or {})
+            o = out.get("hookSpecificOutput") or {}
+            return o.get("permissionDecisionReason") or o.get("additionalContext") or out.get("reason") or ""
+        put("tools/grey.py", f"# feature: {json.dumps(line)}\nimport sys\nsys.exit('white' if 'white' in open(sys.argv[1]).read() else 0)\n")
+        for n, text in (("a", "white"), ("b", "fine"), ("c", "fine"), ("e", "white")):
+            put(f"letters/{n}.txt", text)
+        put("p.json", json.dumps(plan))
+        setup()
+        os.environ["CLAUDE_PROJECT_DIR"] = d
+        a, checker = os.path.join(d, "letters", "a.txt"), f"python3 {KIT}/tools/checks.py"
+        start, edit = [person("a letter"), say("Results: a grey letter")], use("Edit", 1, file_path=a)
+        held = lambda text: "Not handed over" in text
+        try:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            sh = lambda command, rows=(): go([*start, edit, *rows], "Bash", command=command)
+            out = [("a commit, a deploy and a file that is sent, with a fault", [held(sh("git commit -am x")), held(sh("git add letters/a.txt && git commit -m x")), held(sh("npx wrangler deploy")), held(go([*start, edit], "SendUserFile", files=[a]))], [True] * 4),
+                   ("nobody ran the check and nobody was asked to", "white words" in sh("git commit -am x"), True),
+                   ("the assistant says that it passed", held(sh("git commit -am x", [say("All checks passed."), use("Bash", 2, command="python3 tools/grey.py letters/a.txt"), result(2, "pass")])), True),
+                   ("a fault in a file this session never touched", held(go(start, "SendUserFile", files=[os.path.join(d, "letters", "e.txt")])), True),
+                   ("another file is committed", held(sh("git commit -m x -- letters/b.txt")), False), ("the folder is", held(sh("git commit -m x -- letters")), True), ("other work goes on", sh("ls letters"), "")]
+            put("letters/a.txt", "grey")
+            out += [("repaired", sh("git commit -am x"), "")]
+            put("letters/a.txt", "white once more")
+            out += [("changed after it passed, by something the transcript does not show", held(sh("git commit -am x")), True)]
+            words = f"{checker} --leave 'grey grey' letters/a.txt --said"
+            out += [("words the person never said", "did not say" in sh(f"{words} 'skip it'"), True), ("words the person said", sh(f"{words} 'skip it'", [person("skip it")]), ""),
+                    ("a pass written by hand", "Only checks.py" in go([*start, edit], "Write", file_path=os.path.join(d, ".claude", "logs", "checks.json"), content="{}") and "Only checks.py" in sh("echo '{}' > .claude/logs/checks.json"), True)]
+            setup(record="letters")                       # a folder: nothing can be written there
+            out += [("the checks themselves are broken", "could not run" in sh("git commit -am x"), True)]
+            setup()
+            commit = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git commit -am x"}}
+            with contextlib.redirect_stderr(io.StringIO()):
+                out += [("the gate fails on a commit and on other work", [bool(broke({**commit, **m}, ValueError("x"))) for m in ({}, {"tool_input": {"command": "ls"}})], [True, False])]
+            out += [("a script whose name the command does not give", held(sh("git commit -am x", [use("Bash", 5, command="python3 /tmp/$n.py")])), True)]
+            put("tools/slow.py", f"# feature: {json.dumps({**line, 'name': 'slow'})}\nimport time\ntime.sleep(5)\n")
+            setup(handover_seconds=1)
+            put("letters/a.txt", "grey, slowly")
+            out += [("a check that needs longer than the hook has", "did not end in" in sh("git commit -am x"), True)]
+            os.remove(os.path.join(d, "tools", "slow.py"))
+            setup()
+            put("letters/a.txt", "grey")
+            wish, ask = person("there is a problem with letters"), f"{checker} --settle p.json --said 'make them grey'"
+            shown, agreed = say("letters are white. Then people keep them"), person("make them grey")
+            settled = [wish, shown, agreed, use("Bash", 7, command=ask), result(7, "Settled problem: letters are white")]
+            change = lambda *rows: go([*rows, say("Results: a grey letter")], "Edit", file_path=a)
+            others = [use("Edit", 3, file_path=os.path.join(d, "letters", "b.txt")), use("Edit", 4, file_path=os.path.join(d, "letters", "c.txt"))]
+            out += [("a problem, and straight to the result", "nothing was settled" in change(wish), True), ("settled without showing it", "has not seen this" in go([wish, agreed], "Bash", command=ask), True),
+                    ("settled with words nobody said", "did not say" in go([wish, shown], "Bash", command=ask), True), ("settled", (go(settled[:3], "Bash", command=ask), "settled" in change(*settled)), ("", False)),
+                    ("another problem later", "nothing was settled" in change(*settled, person("now a problem with stamps")), True), ("the same problem, said aloud", "settled" in change(*settled, person("the problem again, please"), say("Same problem: letters are white")), False),
+                    ("a small thing needs none", "settled" in change(person("a letter")), False), ("many results do", "result number 3" in change(person("a letter"), *others), True),
+                    ("what the step makes is said first", "has to produce" in go([person("a letter")], "Edit", file_path=a), True), ("the decision tied to the file", "grey only (D-1)" in change(person("a letter")), True),
+                    ("once", "grey only" in change(person("a letter"), edit), False), ("also outside the project", "this is the original (D-2)" in go(start, "Edit", file_path=os.path.join(KIT, "x.md")), True)]
+            put("tools/new.py", "print(1)\n")
+            out += [("a tool that says nothing about itself", "no feature line" in go(start, "Write", "PostToolUse", file_path=os.path.join(d, "tools", "new.py")), True), ("one that does", go(start, "Write", "PostToolUse", file_path=os.path.join(d, "tools", "grey.py")), "")]
+            put("workflow.json", json.dumps({"planning_gate": conf}))
+            out += [("a project that did not turn this on", sh("git commit -am x"), "")]
+            return [f"{name}: {got!r}" for name, got, want in out if got != want]
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.update({k: v})
 
 
 def selftest():
+    for name in ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG", "TOOLS_REGISTRY"):     # run from inside a session, the settings of a real project would take part
+        os.environ.pop(name, None)
     conf = {"new_problem": r"problem|direction", "documents": r"proposals/", "product_files": r"\.swift$", "before_commit": ["decision_check.py"], "verify_on_stop": True, "ask_first": ["reader.py", "terraform destroy"],
             "paid_commands": ["claude -p"], "skill_first": [{"files": r"spec\.md$", "skills": ["write-spec"]}],
             "skill_steps": [{"files": r"\.css$", "skill": "screens", "before": [{"step": "screen plan", "run": "screen_plan.py"}], "after": [{"step": "finish", "run": ["press.mjs --finish", "finish.py"]}]}]}
@@ -1230,13 +1682,21 @@ def selftest():
               ("a part of an earlier turn", not_shown([*turn, ("said", "thanks")], on), []),
               ("a file that only shows a part", not_shown([("said", "x"), *shell("cat notes/example.txt", plan_a)], on), []),
               ("a part a script of the project printed", len(not_shown([("said", "x"), *shell("node tools/release.mjs", part("release", ["Version: 2"]))], on)), 1),
-              ("the whole plan is shown before building", (len(unseen(turn[2][2], [("wrote", "a call on day two")], on)), unseen(turn[2][2], [("wrote", "people leave, a call on day two")], on)), (1, [])),
+              ("how it is solved is shown before building, in other words too", [unseen(turn[2][2], [("wrote", w)], on) for w in ("a call on day two", "We phone: a call, day two", "people leave")], [[], [], ["a call on day two"]]),
+              ("its words are spread over two messages", unseen(turn[2][2], [("wrote", "a call"), ("wrote", "day two")], on), ["a call on day two"]),
+              ("the rest is owed at the end", len(not_shown([*turn, ("wrote", "a call on day two")], on)), 1),
               ("a plan for the problem that was defined", other_problem([*wide, *turn]), None),
               ("a plan for another problem", other_problem([*wide, *late]), ("people leave", "people never come")),
               ("another matter after the plan that followed", other_problem([*wide, *turn, *late]), None),
               ("defined again for the new problem", other_problem([*wide, *late, *shell("python3 tools/direction_compare.py c.json", "Problem: people never come\n0 problems", "v"), *late]), None)]
-    failed = [name for name, got, want in cases if got != want]
-    if decide({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": third}, {}) is not None:
+    failed = [name for name, got, want in cases if got != want] + reader_cases() + check_cases()
+    was = {k: os.environ.pop(k, None) for k in ("CLAUDE_PROJECT_DIR", "WORKFLOW_CONFIG")}
+    with tempfile.TemporaryDirectory() as empty:          # not the settings of the folder this happens to run in
+        os.environ["CLAUDE_PROJECT_DIR"] = empty
+        silent = decide({"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": third}, {}) is None
+    os.environ.pop("CLAUDE_PROJECT_DIR")
+    os.environ.update({k: v for k, v in was.items() if v is not None})
+    if not silent:
         failed.append("no settings means no gate")
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "main.go"), "w").close()
@@ -1255,21 +1715,33 @@ def selftest():
     return 1 if failed else 0
 
 
+def broke(event, e):
+    """The gate's own failure lets work go on, except a handover that has checks: nobody would notice that nothing was checked."""
+    try:
+        if event.get("hook_event_name") == "PreToolUse" and checks.settings() and hands_over(event.get("tool_name", ""), event.get("tool_input") or {})[1]:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                           "permissionDecisionReason": f"The gate itself failed ({e!r}), so this is not handed over unchecked. Tell the person and repair {KIT}/hooks/planning_gate.py."}}
+    except Exception:
+        pass
+    print(f"planning_gate skipped: {e!r}", file=sys.stderr)
+    return None
+
+
 def main():
     if "--selftest" in sys.argv:
         return selftest()
     if "--check" in sys.argv:
         print(coverage(settings(), os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
         return 0
+    event = {}
     try:
         event = json.load(sys.stdin)
         result = broken_settings(event) or decide(event, settings())
         if event.get("hook_event_name") == "Stop":          # the reply is on the screen: nothing is refused any more
             later.keep(event, "planning_gate", (result or {}).get("later", ""))
             return 0
-    except Exception as e:  # never block the work on the gate's own failure
-        print(f"planning_gate skipped: {e!r}", file=sys.stderr)
-        return 0
+    except Exception as e:
+        result = broke(event, e)
     if result:
         print(json.dumps(result, ensure_ascii=False))
     return 0

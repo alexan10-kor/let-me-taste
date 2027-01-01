@@ -10,6 +10,15 @@ Each script declares, in its first 40 lines (with the comment sign of its langua
     # output: <what it produces>
 
 Each skill declares `output:` in its SKILL.md front matter (optional `input:`).
+Four more lines are optional; pick.py reads them to find the tool for a message and check_result.py to run it:
+
+    # when: <the situation that calls for it, in one sentence>
+    # origin: <where the original is, when this is a copy or a link>
+    # used_by: <the projects that use this file>
+    # check: <arguments that check one result, {file} stands for it; exit code 0 means it passes>
+
+One `# feature: {...}` line for each thing a tool can do is run by checks.py; what each of them makes is listed and found here too.
+
 The registry lets an assistant find a tool by the output it needs before it
 writes a new one. Tools with no declared output are listed separately and
 counted, with the first line they say about themselves, because a tool nobody
@@ -45,6 +54,9 @@ HEAD_LINES = 40
 SAYS = 200              # characters of what a tool says about itself
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 FIELD = re.compile(r"^\s*(?:#|//|--|\*|\"\"\"|''')?\s*(input|output)\s*:\s*(.+?)\s*$", re.I)
+MORE = ("when", "origin", "used_by", "check")
+MAKES = re.compile(r'^(?:#|//|--| ?\*)\s*feature\s*:.*?"makes"\s*:\s*"((?:[^"\\]|\\.)*)"', re.I)
+MORE_FIELD = re.compile(r"^\s*(?:#|//|--|\*)\s*(" + "|".join(MORE) + r")\s*:\s*(.+?)\s*$", re.I)
 DEFAULT_DIRS = ("tools", ".claude/hooks", ".claude/skills")
 FOLDERS = re.compile(r"^Folders: (.+)$", re.M)
 
@@ -57,6 +69,12 @@ def settings():
             own = json.load(f).get("registry") or {}
     own = {"path": own} if isinstance(own, str) else own
     return {**own, "path": os.environ.get("TOOLS_REGISTRY") or own.get("path") or "TOOLS.md"}
+
+
+def pick_on():
+    """Does a reader choose the tools in this project (see pick.py)?"""
+    import pick
+    return bool(pick.options())
 
 
 def field_names(own=None):
@@ -102,9 +120,14 @@ def script_fields(path, conf=None):
             return None
         for line in head:
             m = pattern.match(line)
-            if m:
+            if MAKES.match(line):
+                found["makes"] = "; ".join(filter(None, [found.get("makes"), MAKES.match(line).group(1)]))
+            elif m:
                 found.setdefault(names[m.group(1).lower()], m.group(2))
-        found["about"] = about(line for line in head if not pattern.match(line))
+            elif MORE_FIELD.match(line):
+                found.setdefault(MORE_FIELD.match(line).group(1).lower(), MORE_FIELD.match(line).group(2))
+        closest = re.compile(r"^\s*(?:#|//|--|\*)\s*(?:closest|%s)\s*:" % re.escape(str((conf.get("fields") or {}).get("closest") or "closest")), re.I)
+        found["about"] = about(line for line in head if not any(p.match(line) for p in (pattern, MORE_FIELD, closest, MAKES)))
     except OSError as e:
         print(f"WARN: cannot read {path}: {e}", file=sys.stderr)
     return found
@@ -120,7 +143,7 @@ def skill_fields(path):
         return found
     for line in m.group(1).splitlines():
         k, sep, v = line.partition(":")
-        if sep and k.strip().lower() in ("name", "description", "input", "output"):
+        if sep and k.strip().lower() in ("name", "description", "input", "output", *MORE):
             found[k.strip().lower()] = v.strip()
     return found
 
@@ -167,10 +190,10 @@ def collect(dirs, conf=None):
             f, skill = skill_fields(path), os.path.basename(os.path.dirname(os.path.abspath(path)))      # a skill is called by its folder
             own = records.get(skill) or {}
             tools.append({"name": skill, "kind": "skill", "input": f.get("input") or own.get("input", ""), "output": f.get("output") or own.get("output", ""),
-                          "about": f.get("description", "")[:SAYS], "path": short(path)})
+                          "about": f.get("description", "")[:SAYS], "path": short(path), **{k: f[k] for k in MORE if f.get(k)}})
         elif name.endswith(SCRIPT_EXT) and (f := script_fields(path, conf)) is not None:
             tools.append({"name": os.path.splitext(name)[0], "kind": "script",
-                          "input": f.get("input", ""), "output": f.get("output", ""), "about": f.get("about", ""), "path": short(path)})
+                          "input": f.get("input", ""), "output": f.get("output", ""), "about": f.get("about", ""), "path": short(path), **{k: f[k] for k in (*MORE, "makes") if f.get(k)}})
     return tools
 
 
@@ -187,7 +210,7 @@ def render(tools, dirs=()):
     for key in sorted(groups):
         out += [f"## {key}", "", "| Tool | Kind | Input | Output | Path |", "|---|---|---|---|---|"]
         for t in groups[key]:
-            out.append(f"| {t['name']} | {t['kind']} | {t['input'] or '-'} | {t['output']} | `{t['path']}` |")
+            out.append(f"| {t['name']} | {t['kind']} | {t['input'] or '-'} | {t['output']}{' - ' + t['makes'].replace('|', '/') if t.get('makes') else ''} | `{t['path']}` |")
         out.append("")
     if missing:
         out += ["## No declared output", "", "| Tool | Kind | Says | Path |", "|---|---|---|---|"]
@@ -222,7 +245,7 @@ def rebuild(path):
 
 def find(tools, word):
     w = word.lower()
-    return [t for t in tools if w in " ".join([t["output"], t["input"], t["name"], t.get("about", "")]).lower()]
+    return [t for t in tools if w in " ".join([t["output"], t["input"], t["name"], t.get("about", ""), t.get("makes", "")]).lower()]
 
 
 def selftest():
@@ -240,7 +263,10 @@ def selftest():
         os.symlink(os.path.join(d, "elsewhere", "linked"), os.path.join(d, "skills", "linked"))
         linked = [t["name"] for t in collect([os.path.join(d, "skills")])]
         text, missing = render(tools)
+        open(os.path.join(d, "elsewhere", "f.py"), "w").write('# input: a page\n# output: faults\n# feature: {"name": "a", "makes": "links that lead nowhere"}\n# feature: {"name": "b", "makes": "empty | pages"}\n')
+        able = collect([os.path.join(d, "elsewhere", "f.py")])
         checks = [
+            ([t["name"] for t in find(able, "nowhere")] == ["f"] and "faults - links that lead nowhere; empty / pages |" in render(able)[0], "what each feature makes is listed and found"),
             (len(tools) == 3, "three tools found"),
             (missing == 1, "one tool without output"),
             ("## summary table" in text, "script grouped by output"),
@@ -248,9 +274,10 @@ def selftest():
             ("b | script" in text, "missing tool listed"),
             (sorted(set(linked)) == ["linked", "scope"], "a skill that is a link"),
             ([t["name"] for t in find(tools, "csv")] == ["a"], "find by input word"),
+            (script_fields(os.path.join(d, "tools", "a.py"), {}).get("when") is None and "when" not in tools[0], "no situation said"),
             ("| b | script | says hi / loudly |" in text and [t["name"] for t in find(tools, "loudly")] == ["b"], "a tool without output is listed with what it says"),
         ]
-        for name, text_ in (("tools/c.py", "# entrada: um texto\n# saida: mesa \u2014 de contas\n"), ("tools/old.py", "# moved to c.py\n"), ("tools/archive/d.py", "# output: x\n"),
+        for name, text_ in (("tools/c.py", "# entrada: um texto\n# saida: mesa \u2014 de contas\n# when: a bill has to be split\n# check: --only {file}\n"), ("tools/old.py", "# moved to c.py\n"), ("tools/archive/d.py", "# output: x\n"),
                             ("records/1.md", '---\n{"called": "plain", "gives": ["agreed", "scope"]}\n---\n'), ("skills/plain/SKILL.md", "---\nname: plain\n---\n")):
             os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
             open(os.path.join(d, name), "w", encoding="utf-8").write(text_)
@@ -258,6 +285,7 @@ def selftest():
                "skills": {"files": os.path.join(d, "records", "*.md"), "name": "called", "output": "gives"}}
         mine = {t["name"]: t for t in collect([os.path.join(d, "too*"), os.path.join(d, "skills", "plain")], own)}
         checks += [(sorted(mine) == ["a", "b", "c", "plain"], "the project's own folders, without what it skips"), (mine.get("c", {}).get("input") == "um texto", "the project's own word for a field"),
+                   ((mine.get("c", {}).get("when"), mine.get("c", {}).get("check"), mine.get("c", {}).get("about")) == ("a bill has to be split", "--only {file}", ""), "the situation and the check of a tool"),
                    ("## mesa\n" in render(mine.values())[0], "the kind of output ends at a dash"), (mine.get("plain", {}).get("output") == "agreed, scope", "what a record says about a skill"),
                    (short(os.path.join(os.path.expanduser("~"), "x")) == "~/x" and expand(["~/no such folder"]) == [], "the home folder")]
         registry = os.path.join(d, "TOOLS.md")
