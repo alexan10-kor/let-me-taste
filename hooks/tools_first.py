@@ -122,9 +122,9 @@ def one_offs(name, data):
     return out
 
 
-def ran_before(programs, transcript):
-    """Did nearly the same program already run in this session without an error?"""
-    earlier, failed = [], set()
+def ran_before(programs, transcript, this=None):
+    """Did nearly the same program already run in this session without an error? `this` is the call that is about to run: the transcript may hold it already."""
+    earlier, failed = [], {this}
     try:
         with open(transcript, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -234,7 +234,7 @@ def decide(event):
     conf = tool_registry.settings()
     scripts = [(path, text, where) for path, text in scripts for where in [place(path, event)] if where != "elsewhere" or conf.get("everywhere") or has_header(text, OWN_HEADER)]
     if programs:
-        if not ran_before(programs, event.get("transcript_path") or ""):
+        if not ran_before(programs, event.get("transcript_path") or "", event.get("tool_use_id") or 0):
             return None
         where = os.path.relpath(tool_folders(event)[0], os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or os.getcwd()))
         return deny(f"Nearly the same program already ran in this session. The second time it becomes a tool: save it in {where}/ with '# input:' and '# output:' lines at the top, "
@@ -331,6 +331,7 @@ def selftest():
         again = run.replace("march", "april")
         cases += [
             ("a one-off program", {"tool_name": "Bash", "transcript_path": unseen, "tool_input": {"command": run}}, False),
+            ("a one-off program the transcript holds before it ran", {"tool_name": "Bash", "tool_use_id": "t1", "transcript_path": after("own", run), "tool_input": {"command": run}}, False),
             ("nearly the same program a second time", {"tool_name": "Bash", "transcript_path": after("ok", run), "tool_input": {"command": again}}, True),
             ("a corrected rerun of a program that failed", {"tool_name": "Bash", "transcript_path": after("bad", run, True), "tool_input": {"command": again}}, False),
             ("a different program", {"tool_name": "Bash", "transcript_path": after("other", "python3 - <<'E'\n" + "\n".join(f"print(open('n{i}').read())" for i in range(9)) + "\nE"), "tool_input": {"command": run}}, False),

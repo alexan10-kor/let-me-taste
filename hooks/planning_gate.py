@@ -633,8 +633,8 @@ def not_shown(log, conf):
     return lost + (lacks(parts, "\n".join(e[1] for e in now[start:] if e[0] == "wrote"), told) if parts else [])
 
 
-def other_problem(log):
-    """(the problem that was defined, the problem of the plan) when the first plan after it is about another one."""
+def problems(log):
+    """(the problem that was defined and has no plan yet, the problem of a plan about something else), "" for what is not there."""
     wide, plan, kind = "", "", {}
     for e in log:
         if e[0] == "tool":
@@ -647,7 +647,12 @@ def other_problem(log):
                 wide, plan = "", ""         # the plan follows from it; what comes later is another matter
             else:
                 plan = text
-    return (wide, plan) if wide and plan else None
+    return wide, plan
+
+
+def other_problem(log):
+    """(the problem that was defined, the problem of the plan) when the first plan after it is about another one."""
+    return problems(log) if all(problems(log)) else None
 
 
 def outside(plan, files):
@@ -1106,6 +1111,17 @@ def coverage(conf, root):
 
 
 def refusal(name, data, log, conf, choice=None):
+    """Everything that holds this call, said at once: a call that is refused for one reason after another costs a round for each."""
+    found = list(dict.fromkeys(holding(name, data, log, conf, choice)))
+    once = next((r for r in found if SHORT in r), None)
+    found = [r if r is once else r.replace(SHORT, "Again a short message of its own.") for r in found]
+    if len(found) < 2:
+        return found[0] if found else None
+    return f"{len(found)} things hold this call. Do all of them, then repeat it:\n" + "\n".join(f"{i}. {r}" for i, r in enumerate(found, 1))
+
+
+def holding(name, data, log, conf, choice=None):
+    """The reasons one by one. What only the person can allow stands alone; the checks of a result take long, so they run when nothing else holds it."""
     listed = next((p for p in ask_first(conf) if starts(name, data, p)), None)
     if listed:
         m = APPROVED.search(str(data.get("command", "")))
@@ -1113,57 +1129,72 @@ def refusal(name, data, log, conf, choice=None):
         skill = words[6:].strip() if words.startswith("skill:") else ""
         by_person = not skill and len(squash(words)) > 1 and any(squash(words) in squash(e[1]) for e in log if e[0] == "said")
         if not by_person and not (skill and skill in skills_used(log)):
-            return (f"'{listed}' is on this project's ask-first list (it costs money, reaches other people or cannot be undone) and nobody approved it. Tell the person what it will do and ask. Once approved, put APPROVED_BY=\"<their exact words>\" "
+            yield (f"'{listed}' is on this project's ask-first list (it costs money, reaches other people or cannot be undone) and nobody approved it. Tell the person what it will do and ask. Once approved, put APPROVED_BY=\"<their exact words>\" "
                     "in front, or APPROVED_BY=\"skill:<name>\" when a skill invoked in this session prescribes the run.")
-    waits = person_said(name, data, log) or tool_first(name, data, log, conf, choice) or unsettled(name, data, log, conf) or tools_unnamed(name, data, log, conf)
-    waits = waits or unsaid_results(name, data, log, conf) or (left_open(name, data, log, conf, choice) if choice else None) or not_passed(name, data, log)
-    if waits:
-        return waits
+            return
+    own_word = person_said(name, data, log)
+    if own_word:
+        yield own_word
+        return
+    first = [tool_first(name, data, log, conf, choice), unsettled(name, data, log, conf), tools_unnamed(name, data, log, conf), unsaid_results(name, data, log, conf),
+             left_open(name, data, log, conf, choice) if choice else None, *by_rules(name, data, log, conf)]
+    yield from filter(None, first)
+    if not any(first):
+        late = not_passed(name, data, log)
+        if late:
+            yield late
+
+
+def by_rules(name, data, log, conf):
+    """The reasons that come from the project's own rules and from the plan."""
     for rule in conf.get("skill_first") or []:
         files, missing = product_files(name, data, rule["files"]), [k for k in rule["skills"] if k not in skills_used(log)]
         if files and missing:
-            return f"{', '.join(sorted(files))}: invoke {' and '.join(missing)} before editing this file. It has not been used in this session."
+            yield f"{', '.join(sorted(files))}: invoke {' and '.join(missing)} before editing this file. It has not been used in this session."
     for rule in conf.get("skill_steps") or []:
         files = product_files(name, data, rule["files"]) if rule.get("before") else set()
         missing = [s for s in rule.get("before") or [] if files and not step_done(s, log) and not step_told(s, since(log, RECENT_MESSAGES), conf)]
         if missing:
-            return (f"{', '.join(sorted(files))}: a step of {rule['skill']} comes before this edit and was not done in this session: {'; '.join(map(describe_step, missing))}. "
+            yield (f"{', '.join(sorted(files))}: a step of {rule['skill']} comes before this edit and was not done in this session: {'; '.join(map(describe_step, missing))}. "
                     f"Do it, or tell the person why not in a line \"{conf.get('left_out') or LEFT_OUT}: {missing[0]['step']} - <reason>\". If the check itself fails to run, that is a reason too; say so.")
     for rule in conf.get("content") or []:
         text = str(data.get(rule["field"]) or "")
         if re.search(rule["tool"], name) and re.search(rule["when"], text) and not any(re.search(p, text) for p in rule["one_of"]):
-            return rule["say"]
+            yield rule["say"]
     if not conf.get("documents") and not conf.get("product_files"):
-        return None
+        return
     if starts(name, data, "git commit"):
         for files, script in before_commit(conf):
             edits = [i for i, e in enumerate(log) if e[0] == "tool" and (product_files(e[1], e[2], files) if files else results(e[1], e[2], conf))]
             if edits and not ran(log[edits[-1]:], script):
-                return f"Run {script} after the last product edit and before this commit, and put what it lists as the assistant's own choices in the report."
+                yield f"Run {script} after the last product edit and before this commit, and put what it lists as the assistant's own choices in the report."
     now, new = results(name, data, conf), started(name, data, conf)
     if not now:
-        return None
+        return
     edited = set()
     for tool, given in [(name, data)] + [(e[1], e[2]) for e in since(log, 1) if e[0] == "tool"]:
         edited |= product_files(tool, given, conf["product_files"]) if conf.get("product_files") else set()
     recent = since(log, RECENT_MESSAGES)
     if (new or len(edited) > conf.get("file_limit", FILE_LIMIT)) and not passed(recent, "build_plan.py", PLAN_PASSED):
         what = f"{', '.join(sorted(new))} is a result on its own" if new else f"This is product file number {len(edited)} for one request"
-        return (f"{what} and no plan has passed. Write the plan JSON (the problem and how this solves it, the files it may touch, "
-                f"every choice with the person's decision or 'assistant: <reason>', and a verdict for every agreed step) and run {BUILD_PLAN} <plan.json> until it prints '0 problems'.")
+        defined = problems(log)[0] if conf.get("reply_parts") else ""
+        yield (f"{what} and no plan has passed. Write the plan JSON (the problem and how this solves it, the files it may touch, "
+               f"every choice with the person's decision or 'assistant: <reason>', and a verdict for every agreed step) and run {BUILD_PLAN} <plan.json> until it prints '0 problems'."
+               + (f" Its problem is the one that was defined, word for word: \"{defined}\"." if defined else "")
+               + " Then tell the person how it solves the problem and what you chose yourself, one short message each; the edit waits for that too.")
+        return
     plan = last_plan(recent)
     moved = other_problem(log) if conf.get("reply_parts") and plan else None
     if moved and not step_told({"step": "define"}, log, conf):
-        return (f"This plan is about \"{moved[1]}\", but the problem that was defined is \"{moved[0]}\". If it is the same problem, use the same sentence. If you went back to the problem, define the "
+        yield (f"This plan is about \"{moved[1]}\", but the problem that was defined is \"{moved[0]}\". If it is the same problem, use the same sentence. If you went back to the problem, define the "
                 f"new one first, or tell the person why that is not needed in a line \"{conf.get('left_out') or LEFT_OUT}: define - <reason>\".")
     beyond, hidden = outside(plan, now), unseen(plan, recent, conf)
     if beyond:
-        return (f"{', '.join(beyond)}: outside the files this plan may touch ({', '.join(PLAN_FILES.findall(plan))}). If the problem can be solved without it, leave it and mention it "
+        yield (f"{', '.join(beyond)}: outside the files this plan may touch ({', '.join(PLAN_FILES.findall(plan))}). If the problem can be solved without it, leave it and mention it "
                 "at the end. If it cannot, add it to the plan, run it again and tell the person why.")
     if hidden:
-        return ("The plan passed, but the person has not seen how it solves the problem or what you chose on your own:\n" + "\n".join(f"- {s}" for s in hidden)
+        yield ("The plan passed, but the person has not seen how it solves the problem or what you chose on your own:\n" + "\n".join(f"- {s}" for s in hidden)
                 + f"\nWrite these to the person, worded as in the plan, before you build. {SHORT} Ask about any that is hard to undo. The rest of the plan belongs in your last reply.")
-    return None
 
 
 def read_message(event, text, log):
@@ -1558,6 +1589,9 @@ def selftest():
             ("commit without product edits", bash("git commit -m x", said("go")), False),
             ("commit after an edit a check does not look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"\.sql$", "run": "decision_check.py"}]}) is None, True),
             ("commit after an edit it does look at", refusal("Bash", {"command": "git commit -m x"}, swift, {**conf, "before_commit": [{"files": r"A\.swift$", "run": "decision_check.py"}]}) is None, False),
+            ("everything that holds an edit comes at once", [w in (refusal("Write", {"file_path": "proposals/new.md", "content": "x"}, [("said", "make it")], {**conf, "skill_first": [{"files": r"proposals/", "skills": ["write-spec"]}]}) or "")
+                                                            for w in ("2 things hold", "1. proposals/new.md: invoke write-spec", "2. proposals/new.md is a result", "one short message each")], [True] * 4),
+            ("one reason comes without a number", "things hold" in (refusal("Write", {"file_path": "proposals/new.md", "content": "x"}, [("said", "make it")], {**conf, "skill_first": []}) or "things hold"), False),
             ("a drawing by hand, by the script, with a reason, and no drawing", [bool(refusal("mcp__visualize__show_widget", {"widget_code": c}, [], drawn)) for c in ("<svg><g/></svg>", "<svg><!-- made by draw.py --></svg>", "<svg><!-- by hand: a face --></svg>", "<p>x</p>")], [True, False, False, False]),
             ("a file made before the tools were named", named(("said", "make it"))[0], True),
             ("the same with a tool of the registry", named(("said", "make it"), ("tool", "Bash", {"command": "python3 tool_registry.py --find x"}, "0"), ("wrote", "Found it.\n**Tools:** `count.py`(numbers), `press`"))[0], False),

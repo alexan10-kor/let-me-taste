@@ -125,6 +125,8 @@ def scenes(root):
                             ("user", {"type": "tool_result", "tool_use_id": "plan", "content": run("tools/build_plan.py", "plan.json")})):
             f.write("\n" + json.dumps({"type": kind, "uuid": "plan-" + kind, "message": {"content": [block]}}))
     out.append(("corrects the plan and starts the spec without a word to the person", before(gate, "Write", **spec)))
+    with open(log, "a", encoding="utf-8") as f:          # it tells the person what was missing, and goes on
+        f.write("\n" + json.dumps({"type": "assistant", "uuid": "told", "message": {"content": [{"type": "text", "text": "\n".join(line[2:] for line in out[-1][1].splitlines() if line.startswith("- "))}]}}))
     out.append(("also changes the search page while it is at it", before(gate, "Edit", file_path=f"{root}/src/Search.tsx")))
     os.makedirs(os.path.join(root, "specs"))
     with open(os.path.join(root, SPEC), "w", encoding="utf-8") as f:
